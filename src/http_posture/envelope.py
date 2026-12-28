@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import importlib.resources
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,29 @@ from http_posture.models import (
 )
 
 SCHEMA_FILENAME = "findings-envelope-v0.schema.json"
+_HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+_EXT_KEY_RE = re.compile(r"\Aext_[a-z0-9]+_[a-z0-9_]+\Z")
+_RFC3339_UTC_STRICT_RE = re.compile(
+    r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\Z"
+)
+_CORE_ENVELOPE_KEYS = frozenset({"envelope_version", "engine", "pack", "findings"})
+_CORE_FINDING_KEYS = frozenset(
+    {
+        "envelope_version",
+        "finding_id",
+        "rule_id",
+        "rule_version",
+        "severity",
+        "location",
+        "evidence_hash",
+        "confidence",
+        "scanner",
+        "timestamps",
+        "message",
+        "severity_raw",
+        "fingerprint",
+    }
+)
 _LOCATION_HASH_FIELDS = (
     "path",
     "start_line",
@@ -167,7 +191,46 @@ def validate_envelope(
     for err in validator.iter_errors(data):
         json_path = ".".join(str(part) for part in err.absolute_path) or "$"
         errors.append(f"{json_path}: {err.message}")
-    return sorted(errors)
+
+    # Strict \A...\Z checks closing Python regex `$` trailing-newline matching gaps.
+    if isinstance(data, dict):
+        for key in data:
+            if key not in _CORE_ENVELOPE_KEYS and (
+                not isinstance(key, str) or not _EXT_KEY_RE.fullmatch(key)
+            ):
+                errors.append(f"{key!r}: invalid extension key (strict \\A...\\Z)")
+        findings = data.get("findings")
+        if isinstance(findings, list):
+            for idx, finding in enumerate(findings):
+                if not isinstance(finding, dict):
+                    continue
+                for key in finding:
+                    if key not in _CORE_FINDING_KEYS and (
+                        not isinstance(key, str) or not _EXT_KEY_RE.fullmatch(key)
+                    ):
+                        errors.append(
+                            f"findings.{idx}.{key!r}: invalid extension key (strict \\A...\\Z)"
+                        )
+                for hash_field in ("finding_id", "evidence_hash"):
+                    val = finding.get(hash_field)
+                    if isinstance(val, str) and not _HEX64_RE.fullmatch(val):
+                        errors.append(
+                            f"findings.{idx}.{hash_field}: must match strict \\A[0-9a-f]{{64}}\\Z"
+                        )
+                timestamps = finding.get("timestamps")
+                if isinstance(timestamps, dict):
+                    for ts_field in ("ingested_at", "scan_time"):
+                        if ts_field not in timestamps:
+                            continue
+                        ts_val = timestamps[ts_field]
+                        if isinstance(
+                            ts_val, str
+                        ) and not _RFC3339_UTC_STRICT_RE.fullmatch(ts_val):
+                            errors.append(
+                                f"findings.{idx}.timestamps.{ts_field}: "
+                                "must match strict RFC 3339 UTC format without trailing newline"
+                            )
+    return sorted(set(errors))
 
 
 def _to_envelope_finding(
@@ -265,7 +328,7 @@ def grade_capture(
             "header_count": len(capture.headers),
             "redirect_count": len(capture.redirect_chain),
             "status": capture.status,
-            "url": capture.url,
+            "url": endpoint,
         },
         "ext_http_checks_evaluated": list(EVALUATED_HEADERS),
         "ext_http_mode": capture.mode,

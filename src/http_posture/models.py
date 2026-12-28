@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
 from dataclasses import dataclass
@@ -13,8 +14,11 @@ from urllib.parse import urlsplit
 
 MAX_JSON_DEPTH = 64
 
-_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
-_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_HEADER_NAME_RE = re.compile(r"\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
+_SHA256_RE = re.compile(r"\A[0-9a-fA-F]{64}\Z")
+_RFC3339_RE = re.compile(
+    r"\A\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})\Z"
+)
 _ALLOWED_CAPTURE_KEYS = frozenset(
     {
         "url",
@@ -118,15 +122,44 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return obj
 
 
+def _parse_strict_float(raw: str) -> float:
+    """Parse a JSON float and reject numeric overflow (e.g. 1e999, -1e999, 1e309)."""
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError(f"Non-finite floating-point value not allowed: {raw!r}")
+    return value
+
+
+def _reject_unpaired_surrogates(value: Any) -> None:
+    """Iteratively reject unpaired UTF-16 surrogate code points in all keys and strings."""
+    stack: list[Any] = [value]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, str):
+            for ch in current:
+                code = ord(ch)
+                if 0xD800 <= code <= 0xDFFF:
+                    raise InputError(
+                        f"Unpaired UTF-16 surrogate code point not allowed: U+{code:04X}"
+                    )
+        elif isinstance(current, dict):
+            for key, item in current.items():
+                stack.append(key)
+                stack.append(item)
+        elif isinstance(current, list):
+            stack.extend(current)
+
+
 def strict_json_loads(text: str, *, max_depth: int = MAX_JSON_DEPTH) -> Any:
-    """Parse JSON strictly per RFC 8259 (depth limit, no NaN/Inf, no duplicate keys)."""
+    """Parse JSON strictly per RFC 8259 (depth limit, no NaN/Inf/overflow, no dup keys, no surrogates)."""
     if not isinstance(text, str):
         raise InputError("JSON input must be text")
     _check_json_depth(text, max_depth=max_depth)
     try:
-        return json.loads(
+        parsed = json.loads(
             text,
             parse_constant=_reject_json_constant,
+            parse_float=_parse_strict_float,
             object_pairs_hook=_reject_duplicate_keys,
         )
     except RecursionError as exc:
@@ -135,17 +168,24 @@ def strict_json_loads(text: str, *, max_depth: int = MAX_JSON_DEPTH) -> Any:
         ) from exc
     except (json.JSONDecodeError, ValueError) as exc:
         raise InputError(f"Invalid RFC 8259 JSON: {exc}") from exc
+    _reject_unpaired_surrogates(parsed)
+    return parsed
 
 
 def normalize_rfc3339_utc(value: str) -> str:
     """Parse an RFC 3339 timestamp with timezone and return canonical UTC ending in 'Z'."""
     if not isinstance(value, str):
         raise ValueError("Timestamp must be a string")
-    raw = value.strip()
-    if not raw or ("T" not in raw and "t" not in raw):
+    if (
+        not value
+        or "\n" in value
+        or "\r" in value
+        or value != value.strip()
+        or not _RFC3339_RE.fullmatch(value)
+    ):
         raise ValueError(f"Invalid RFC 3339 timestamp: {value!r}")
 
-    iso_candidate = raw[:-1] + "+00:00" if raw.endswith(("Z", "z")) else raw
+    iso_candidate = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
     parsed = datetime.fromisoformat(iso_candidate)
     if parsed.tzinfo is None:
         raise ValueError(f"Timestamp must include a timezone designator: {value!r}")
@@ -233,7 +273,7 @@ def _validate_headers(
         name, value = entry[0], entry[1]
         if not _HEADER_NAME_RE.fullmatch(name):
             raise InputError(f"Invalid HTTP header name at {label}[{idx}]: {name!r}")
-        if "\r" in value or "\n" in value or "\x00" in value:
+        if any((ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7F for ch in value):
             raise InputError(
                 f"HTTP header value at {label}[{idx}] ({name!r}) contains forbidden control characters"
             )

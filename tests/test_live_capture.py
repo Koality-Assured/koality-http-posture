@@ -24,6 +24,14 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Location", "/loop")
             self.end_headers()
             return
+        if self.path == "/big-error":
+            payload = b"x" * 128
+            self.send_response(500)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         body = b"hello-posture"
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
@@ -92,3 +100,8 @@ def test_capture_live_rejects_non_http_scheme() -> None:
 def test_capture_live_rejects_mutating_method() -> None:
     with pytest.raises(ScanError, match="GET or HEAD"):
         capture_live("http://127.0.0.1:1/", method="POST")
+
+
+def test_capture_live_enforces_max_body_bytes_on_http_error(local_server: str) -> None:
+    with pytest.raises(ScanError, match="HTTP error response body exceeded"):
+        capture_live(f"{local_server}/big-error", max_body_bytes=32, timeout=5.0)

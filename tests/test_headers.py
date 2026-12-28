@@ -156,3 +156,57 @@ def test_no_referrer_when_downgrade_is_low() -> None:
     assert [(f.rule_id, f.severity) for f in evaluate_headers(capture)] == [
         ("http-header-referrer-policy-weak", "low")
     ]
+
+
+def test_xfo_allow_from_word_boundary() -> None:
+    capture = HttpResponseCapture(
+        url="https://example.invalid/",
+        status=200,
+        headers=(
+            ("Content-Security-Policy", "default-src 'self'"),
+            ("Strict-Transport-Security", "max-age=31536000"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("X-Frame-Options", "ALLOW-FROMAGE"),
+            ("Referrer-Policy", "no-referrer"),
+            ("Permissions-Policy", "geolocation=()"),
+            ("Cross-Origin-Opener-Policy", "same-origin"),
+        ),
+    )
+    findings = evaluate_headers(capture)
+    assert len(findings) == 1
+    assert findings[0].rule_id == "http-header-xfo-invalid"
+    assert "ALLOW-FROM is obsolete" not in findings[0].message
+
+
+def test_coop_allows_report_to_parameter_and_rejects_bad_params() -> None:
+    valid = HttpResponseCapture(
+        url="https://example.invalid/",
+        status=200,
+        headers=(
+            ("Content-Security-Policy", "default-src 'self'"),
+            ("Strict-Transport-Security", "max-age=31536000"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("X-Frame-Options", "DENY"),
+            ("Referrer-Policy", "no-referrer"),
+            ("Permissions-Policy", "geolocation=()"),
+            ("Cross-Origin-Opener-Policy", 'same-origin; report-to="default"'),
+        ),
+    )
+    assert evaluate_headers(valid) == []
+
+    invalid = HttpResponseCapture(
+        url="https://example.invalid/",
+        status=200,
+        headers=(
+            ("Content-Security-Policy", "default-src 'self'"),
+            ("Strict-Transport-Security", "max-age=31536000"),
+            ("X-Content-Type-Options", "nosniff"),
+            ("X-Frame-Options", "DENY"),
+            ("Referrer-Policy", "no-referrer"),
+            ("Permissions-Policy", "geolocation=()"),
+            ("Cross-Origin-Opener-Policy", "same-origin; bogus=1"),
+        ),
+    )
+    assert [f.rule_id for f in evaluate_headers(invalid)] == [
+        "http-header-coop-invalid"
+    ]

@@ -13,6 +13,7 @@ from http_posture.models import (
     InputError,
     endpoint_location,
     load_capture_file,
+    normalize_rfc3339_utc,
     parse_capture_dict,
     strict_json_loads,
     validate_url,
@@ -30,6 +31,61 @@ from http_posture.models import (
 def test_rejects_non_rfc8259_constants(payload: str) -> None:
     with pytest.raises(InputError, match="Non-standard JSON constant"):
         strict_json_loads(payload)
+
+
+@pytest.mark.parametrize("token", ["1e999", "-1e999", "1e309"])
+def test_rejects_non_finite_float_overflow(token: str) -> None:
+    with pytest.raises(InputError, match="Non-finite floating-point"):
+        strict_json_loads(f'{{"x": {token}}}')
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"a": "\\ud800"}',
+        '{"\\udfff": "value"}',
+        '{"nested": [{"deep": "ok\\ud83d"}]}',
+    ],
+)
+def test_rejects_unpaired_utf16_surrogates(payload: str) -> None:
+    with pytest.raises(InputError, match="Unpaired UTF-16 surrogate"):
+        strict_json_loads(payload)
+
+
+@pytest.mark.parametrize(
+    "bad_ts",
+    [
+        "2026-12-28T12:00:00Z\n",
+        "2026-12-28T12:00:00Z\r\n",
+        " 2026-12-28T12:00:00Z",
+        "2026-12-28T12:00:00Z ",
+    ],
+)
+def test_normalize_rfc3339_rejects_whitespace_and_newlines(bad_ts: str) -> None:
+    with pytest.raises(ValueError, match="Invalid RFC 3339"):
+        normalize_rfc3339_utc(bad_ts)
+
+
+@pytest.mark.parametrize(
+    "bad_char", ["\x00", "\x01", "\x0b", "\x1b", "\x7f", "\r", "\n"]
+)
+def test_rejects_rfc9110_forbidden_control_chars_in_header_value(bad_char: str) -> None:
+    raw = {
+        "url": "https://example.invalid/",
+        "status": 200,
+        "headers": [["X-Test", f"a{bad_char}b"]],
+    }
+    with pytest.raises(InputError, match="forbidden control characters"):
+        parse_capture_dict(raw)
+
+
+def test_allows_htab_in_header_value() -> None:
+    raw = {
+        "url": "https://example.invalid/",
+        "status": 200,
+        "headers": [["X-Test", "a\tb"]],
+    }
+    assert parse_capture_dict(raw).headers == (("X-Test", "a\tb"),)
 
 
 def test_rejects_duplicate_json_keys() -> None:

@@ -89,7 +89,13 @@ def _build_parser() -> _ArgumentParser:
 
 def _write_output(rendered: str, out_path: str | None) -> None:
     if out_path is None or out_path == "-":
-        sys.stdout.write(rendered)
+        buffer = getattr(sys.stdout, "buffer", None)
+        if buffer is not None:
+            buffer.write(rendered.encode("utf-8"))
+            buffer.flush()
+        else:
+            sys.stdout.write(rendered)
+            sys.stdout.flush()
         return
     target = Path(out_path)
     try:

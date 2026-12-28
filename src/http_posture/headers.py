@@ -60,6 +60,10 @@ _VALID_COOP_VALUES: frozenset[str] = frozenset(
 )
 
 _VALID_XFO_VALUES: frozenset[str] = frozenset({"deny", "sameorigin"})
+_ALLOW_FROM_RE = re.compile(r"\Aallow-from(?:\s|\Z)")
+_COOP_REPORT_TO_RE = re.compile(
+    r'\Areport-to=(?:"(?:[^"\\]|\\.)+"|[!#$%&\'*+\-.^_`|~0-9A-Za-z:]+)\Z'
+)
 
 # RFC 8941 Section 3.1.2 dictionary key (also permitting lowercase letters/digits/hyphens).
 _PP_KEY_RE = re.compile(r"^[a-z*][a-z0-9_.*-]*$")
@@ -395,7 +399,7 @@ def _eval_xfo(observed: list[HeaderPair]) -> list[HeaderFinding]:
     has_allow_from = False
     for _, raw in observed:
         norm = raw.strip().lower()
-        if norm.startswith("allow-from"):
+        if _ALLOW_FROM_RE.match(norm):
             has_allow_from = True
             invalid_values.append(raw)
         elif norm not in _VALID_XFO_VALUES:
@@ -591,6 +595,23 @@ def _eval_permissions_policy(observed: list[HeaderPair]) -> list[HeaderFinding]:
     return findings
 
 
+def _parse_coop_value(raw: str) -> tuple[str | None, bool]:
+    """Parse a COOP header value with optional `; report-to=...` structured parameter."""
+    base, sep, param_part = raw.partition(";")
+    token = base.strip().lower()
+    if token not in _VALID_COOP_VALUES:
+        return None, False
+    if not sep:
+        return token, True
+    params = [p.strip() for p in param_part.split(";")]
+    if not params or any(not p for p in params):
+        return None, False
+    for param in params:
+        if not _COOP_REPORT_TO_RE.fullmatch(param):
+            return None, False
+    return token, True
+
+
 def _eval_coop(observed: list[HeaderPair]) -> list[HeaderFinding]:
     header = "cross-origin-opener-policy"
     ref = _SPEC_REFS[header]
@@ -627,9 +648,15 @@ def _eval_coop(observed: list[HeaderPair]) -> list[HeaderFinding]:
             )
         )
 
-    invalid_values = [
-        v for _, v in observed if v.strip().lower() not in _VALID_COOP_VALUES
-    ]
+    parsed_tokens: list[str] = []
+    invalid_values: list[str] = []
+    for _, v in observed:
+        token, valid = _parse_coop_value(v)
+        if not valid or token is None:
+            invalid_values.append(v)
+        else:
+            parsed_tokens.append(token)
+
     if invalid_values:
         findings.append(
             HeaderFinding(
@@ -646,7 +673,7 @@ def _eval_coop(observed: list[HeaderPair]) -> list[HeaderFinding]:
                 reference=ref,
             )
         )
-    elif all(v.strip().lower() == "unsafe-none" for _, v in observed):
+    elif parsed_tokens and all(token == "unsafe-none" for token in parsed_tokens):
         findings.append(
             HeaderFinding(
                 rule_id="http-header-coop-weak",

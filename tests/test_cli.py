@@ -72,7 +72,10 @@ def test_cli_usage_errors_return_three(argv: list[str]) -> None:
         "{not valid json",
         '{"url": "https://example.invalid", "status": NaN, "headers": []}',
         '{"url": "https://example.invalid", "status": Infinity, "headers": []}',
+        '{"url": "https://example.invalid", "status": 1e999, "headers": []}',
+        '{"url": "https://example.invalid", "status": -1e999, "headers": []}',
         '{"url": "https://example.invalid", "url": "https://b.invalid", "status": 200, "headers": []}',
+        '{"url": "https://example.invalid", "status": 200, "headers": [["X-Bad", "\\ud800"]]}',
         "[" * (MAX_JSON_DEPTH + 5) + "]" * (MAX_JSON_DEPTH + 5),
     ],
 )
@@ -80,3 +83,65 @@ def test_cli_bad_json_inputs_return_three(tmp_path, bad_json: str) -> None:
     bad_file = tmp_path / "bad.json"
     bad_file.write_text(bad_json, encoding="utf-8")
     assert main(["grade", "--input", str(bad_file)]) == 3
+
+
+def test_cli_stdout_writes_utf8_lf_bytes_under_cp1252(tmp_path) -> None:
+    import json
+    import os
+    import subprocess
+    import sys
+
+    capture_path = tmp_path / "unicode.json"
+    out_path = tmp_path / "envelope.json"
+    capture_path.write_text(
+        json.dumps(
+            {
+                "url": "https://example.invalid/unicode",
+                "status": 200,
+                "headers": [
+                    ["X-Content-Type-Options", "café — 日本語"],
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "cp1252"
+
+    proc_stdout = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "http_posture.cli",
+            "grade",
+            "--input",
+            str(capture_path),
+        ],
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    proc_file = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "http_posture.cli",
+            "grade",
+            "--input",
+            str(capture_path),
+            "--out",
+            str(out_path),
+        ],
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+
+    assert proc_stdout.returncode == 1
+    assert proc_file.returncode == 1
+    assert b"\r\n" not in proc_stdout.stdout
+    assert proc_stdout.stdout == out_path.read_bytes()
+    decoded = proc_stdout.stdout.decode("utf-8")
+    assert "café — 日本語" in decoded

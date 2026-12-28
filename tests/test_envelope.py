@@ -115,3 +115,42 @@ def test_golden_missing_headers_envelope_exact_match() -> None:
     capture = load_capture_file(FIXTURES / "missing_headers.json")
     rendered = serialize_envelope(grade_capture(capture))
     assert rendered == GOLDEN_MISSING.read_text(encoding="utf-8")
+
+
+def test_ext_http_capture_url_strips_userinfo_query_and_fragment() -> None:
+    capture = HttpResponseCapture(
+        url="https://alice:secret@example.invalid:443/app?token=topsecret#frag",
+        status=200,
+        headers=(),
+    )
+    envelope = grade_capture(capture)
+    assert envelope["ext_http_capture"]["url"] == "https://example.invalid/app"
+    rendered = serialize_envelope(envelope)
+    assert "secret" not in rendered
+    assert "token" not in rendered
+    assert "frag" not in rendered
+
+
+def test_validate_envelope_rejects_trailing_newlines_strictly() -> None:
+    capture = load_capture_file(FIXTURES / "missing_headers.json")
+    base = grade_capture(capture)
+
+    bad_finding_id = json.loads(serialize_envelope(base))
+    bad_finding_id["findings"][0]["finding_id"] += "\n"
+    assert any("finding_id" in e for e in validate_envelope(bad_finding_id))
+
+    bad_evidence = json.loads(serialize_envelope(base))
+    bad_evidence["findings"][0]["evidence_hash"] += "\n"
+    assert any("evidence_hash" in e for e in validate_envelope(bad_evidence))
+
+    bad_ts = json.loads(serialize_envelope(base))
+    bad_ts["findings"][0]["timestamps"]["ingested_at"] += "\n"
+    assert any("ingested_at" in e for e in validate_envelope(bad_ts))
+
+    bad_ext = json.loads(serialize_envelope(base))
+    bad_ext["ext_http_bad\n"] = True
+    assert any("ext_http_bad" in e for e in validate_envelope(bad_ext))
+
+    bad_finding_ext = json.loads(serialize_envelope(base))
+    bad_finding_ext["findings"][0]["ext_http_bad\n"] = True
+    assert any("ext_http_bad" in e for e in validate_envelope(bad_finding_ext))

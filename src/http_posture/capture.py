@@ -109,7 +109,14 @@ def capture_live(
                     norm_method = "GET"
                 continue
 
-            body = b"" if norm_method == "HEAD" else exc.read(max_body_bytes)
+            if norm_method == "HEAD":
+                body = b""
+            else:
+                body = exc.read(max_body_bytes + 1)
+                if len(body) > max_body_bytes:
+                    raise ScanError(
+                        f"HTTP error response body exceeded maximum capture limit ({max_body_bytes} bytes)"
+                    ) from exc
             return HttpResponseCapture(
                 url=current_url,
                 status=status,
