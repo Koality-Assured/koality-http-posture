@@ -1,0 +1,22 @@
+{
+  "url": "https://example.invalid/dup",
+  "status": 200,
+  "redirect_chain": [],
+  "headers": [
+    ["Content-Security-Policy", "default-src 'self'"],
+    ["content-security-policy", "frame-ancestors 'none'"],
+    ["Strict-Transport-Security", "max-age=31536000"],
+    ["Strict-Transport-Security", "max-age=0"],
+    ["X-Content-Type-Options", "nosniff"],
+    ["x-content-type-options", "nosniff"],
+    ["X-Frame-Options", "DENY"],
+    ["x-frame-options", "SAMEORIGIN"],
+    ["Referrer-Policy", "no-referrer"],
+    ["referrer-policy", "strict-origin-when-cross-origin"],
+    ["Permissions-Policy", "camera=()"],
+    ["permissions-policy", "microphone=()"],
+    ["Cross-Origin-Opener-Policy", "same-origin"],
+    ["cross-origin-opener-policy", "same-origin"]
+  ],
+  "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
