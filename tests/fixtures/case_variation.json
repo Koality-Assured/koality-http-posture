@@ -1,0 +1,23 @@
+{
+  "url": "https://example.invalid/app",
+  "status": 200,
+  "redirect_chain": [
+    {
+      "url": "http://example.invalid/app",
+      "status": 301,
+      "headers": [
+        ["Location", "https://example.invalid/app"]
+      ]
+    }
+  ],
+  "headers": [
+    ["content-security-POLICY", "default-src 'self'"],
+    ["STRICT-transport-security", "max-age=31536000"],
+    ["x-content-type-options", "NOSNIFF"],
+    ["x-FRAME-options", "SameOrigin"],
+    ["REFERRER-policy", "Strict-Origin-When-Cross-Origin"],
+    ["PERMISSIONS-policy", "camera=()"],
+    ["cross-origin-opener-POLICY", "Same-Origin-Allow-Popups"]
+  ],
+  "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}

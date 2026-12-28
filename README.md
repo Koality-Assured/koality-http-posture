@@ -1,0 +1,151 @@
+<div align="center">
+
+![Koality HTTP Posture Banner](assets/koality-http-posture-banner.svg)
+
+# Koality HTTP Posture
+
+<p align="center">
+  <img src="assets/koality-http-posture-logo.svg" alt="Koality HTTP Posture Logo" width="128" height="128" />
+</p>
+
+**Deterministic HTTP/TLS posture grader with structural CSP parsing.**
+
+[![CI](https://github.com/Koality-Assured/koality-http-posture/actions/workflows/ci.yml/badge.svg)](https://github.com/Koality-Assured/koality-http-posture/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](pyproject.toml)
+[![Domain: Security](https://img.shields.io/badge/domain-security-blueviolet.svg)](https://github.com/Koality-Assured/koality-http-posture)
+[![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-yellow.svg)](https://conventionalcommits.org)
+
+</div>
+
+---
+
+## Status: Slice 0 (Foundation: Header Evaluator + Envelope v0 Emitter)
+
+`koality-http-posture` evaluates captured HTTP response headers offline and emits **findings-only** JSON conforming to the frozen Koality Findings Envelope v0 schema (no letter grades, no numeric scores, no LLM calls, no network access in default mode).
+
+### Implemented (Slice 0)
+
+- **Immutable HTTP response capture model** (`url`, `status`, `redirect_chain`, ordered `(name, value)` header pairs preserving duplicates and original casing, optional `body_sha256` and `captured_at`).
+- **Strict RFC 8259 JSON loader** with container nesting pre-scan (`MAX_JSON_DEPTH = 64`), `parse_constant` rejecting `NaN`/`Infinity`/`-Infinity`, duplicate object key rejection, and `RecursionError` handling mapped to exit code `3`.
+- **Standard header evaluator** (case-insensitive matching, duplicate detection, basic value/syntax checks):
+  - `Content-Security-Policy` (**presence check only** in Slice 0; structural CSP3 parsing is Slice 1).
+  - `Strict-Transport-Security` (**presence check only** on HTTPS in Slice 0; directive checks are Slice 2).
+  - `X-Content-Type-Options` (`nosniff`, duplicate & invalid detection).
+  - `X-Frame-Options` (`DENY` / `SAMEORIGIN`, duplicate & obsolete `ALLOW-FROM` detection).
+  - `Referrer-Policy` (W3C token validation, weak effective token observation, duplicate note).
+  - `Permissions-Policy` (basic RFC 8941 dictionary syntax check, duplicate note).
+  - `Cross-Origin-Opener-Policy` (valid policy tokens, `unsafe-none` observation, duplicate detection).
+- **Findings-only Envelope v0 emitter** validated against the vendored schema at [`schemas/findings-envelope-v0.schema.json`](schemas/findings-envelope-v0.schema.json) (provenance in [`schemas/PROVENANCE.md`](schemas/PROVENANCE.md): `Koality-Assured/koality-findings-normalizer@fb3e585`).
+  - Deterministic `finding_id`, `evidence_hash`, finding sort order, sorted JSON keys, 2-space indent, LF endings, trailing newline, and epoch sentinel default (`1970-01-01T00:00:00Z`) for byte-identical re-grades.
+  - Emits `location.path`, `location.endpoint`, and additive `ext_http_*` fields only — no scores or letter grades.
+- **`koality-http-posture` CLI** with offline replay default and read-only stdlib `urllib` live capture strictly gated behind explicit `--allow-live`.
+
+### Not Yet Implemented (Planned Slices 1–5)
+
+| Slice | Status | Scope |
+| ----- | ------ | ----- |
+| **Slice 0** | **Implemented** | Foundation: capture model, header presence/basic-semantics evaluator, envelope v0 emitter, CLI |
+| Slice 1 | Planned | Structural CSP Level 3 parser (`parse_csp`, directive tree, `strict-dynamic`/nonce/hash/wildcard analysis) |
+| Slice 2 | Planned | HSTS directive evaluation (`max-age`, `includeSubDomains`, `preload` caveats, redirect-to-HTTP) and `Set-Cookie` flag checks |
+| Slice 3 | Planned | TLS policy checker (certificate chain, expiry, SAN, protocols, cipher suites vs. versioned Mozilla v5.7 / NIST SP 800-52r2 policy pack) |
+| Slice 4 | Planned | Versioned record/replay evidence bundles (`capture` → checksummed bundle → offline-only `grade`) |
+| Slice 5 | Planned | Pinned GHCR container image, versioned policy-pack releases, tagged `v0.1.0` |
+
+## Honest Limitations
+
+- **Observations, not vulnerability claims:** A missing or weak header is a configuration posture observation, not proof of an exploitable vulnerability. Headers are one defense-in-depth layer.
+- **No letter grades or scores:** By design, v1 emits findings only; scoring philosophy belongs in versioned policy packs rather than hardcoded engine ratings.
+- **Slice 0 CSP & HSTS scope:** In Slice 0, `Content-Security-Policy` and `Strict-Transport-Security` are checked for **presence only** (plus empty/whitespace values and duplicate HSTS headers). Weak policies such as `script-src 'unsafe-inline'` or `max-age=0` are not flagged until Slices 1 and 2.
+- **Live capture variance:** `--live --allow-live` performs a single read-only capture for convenience; CDN routing, caching, and A/B headers mean live responses may vary between runs. Offline capture replay (`--input`) is the reproducible default.
+
+## Install
+
+Requires Python 3.11+.
+
+```bash
+git clone https://github.com/Koality-Assured/koality-http-posture.git
+cd koality-http-posture
+python -m pip install -e ".[dev]"
+```
+
+## CLI Usage
+
+```bash
+# Grade a captured HTTP response offline (default, deterministic)
+koality-http-posture grade --input capture.json --out envelope.json
+
+# Read capture JSON from stdin and write envelope to stdout
+cat capture.json | koality-http-posture grade --input -
+
+# Stamp an explicit RFC 3339 ingestion timestamp
+koality-http-posture grade --input capture.json --ingested-at 2026-12-28T12:00:00Z
+
+# Optional read-only live capture (refused without explicit --allow-live)
+koality-http-posture grade --live https://example.com --allow-live --method HEAD
+```
+
+`python -m http_posture.cli` accepts the exact same arguments.
+
+### Exit Codes
+
+| Code | Meaning |
+| ---- | ------- |
+| `0` | Pass — no findings emitted |
+| `1` | Findings present in the emitted envelope |
+| `2` | Scan error (e.g., network failure during `--live --allow-live` or unexpected runtime error) |
+| `3` | Usage, policy, or input error (e.g., missing `--allow-live`, invalid JSON, `NaN`/`Infinity`, duplicate JSON keys, excessive nesting, invalid schema/timestamp) |
+
+### Capture JSON Format (Slice 0)
+
+Headers are stored as an ordered array of `[name, value]` string pairs so duplicates and original field-name casing are preserved losslessly:
+
+```json
+{
+  "url": "https://example.invalid/app",
+  "status": 200,
+  "redirect_chain": [],
+  "headers": [
+    ["Content-Security-Policy", "default-src 'self'"],
+    ["Strict-Transport-Security", "max-age=31536000"],
+    ["X-Content-Type-Options", "nosniff"],
+    ["X-Frame-Options", "DENY"],
+    ["Referrer-Policy", "strict-origin-when-cross-origin"],
+    ["Permissions-Policy", "geolocation=()"],
+    ["Cross-Origin-Opener-Policy", "same-origin"]
+  ],
+  "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
+```
+
+## Development
+
+```bash
+ruff format --check
+ruff check
+pytest tests
+```
+
+## Docker
+
+```bash
+docker build -t koality-http-posture:local .
+docker run --rm -i koality-http-posture:local grade --input - < capture.json
+```
+
+## Primary References
+
+- [W3C Content Security Policy Level 3](https://www.w3.org/TR/CSP3/)
+- [RFC 9110 — HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110)
+- [RFC 6797 — HTTP Strict Transport Security](https://www.rfc-editor.org/rfc/rfc6797)
+- [RFC 7034 — HTTP Header Field X-Frame-Options](https://www.rfc-editor.org/rfc/rfc7034)
+- [Fetch Standard — X-Content-Type-Options](https://fetch.spec.whatwg.org/#x-content-type-options-header)
+- [W3C Referrer Policy](https://www.w3.org/TR/referrer-policy/)
+- [W3C Permissions Policy](https://www.w3.org/TR/permissions-policy-1/)
+- [HTML Standard — Cross-Origin-Opener-Policy](https://html.spec.whatwg.org/multipage/browsers.html#cross-origin-opener-policy)
+- [RFC 8259 — The JavaScript Object Notation (JSON) Data Interchange Format](https://www.rfc-editor.org/rfc/rfc8259)
+- [Koality Findings Envelope v0](https://github.com/Koality-Assured/koality-findings-normalizer)
+
+## License
+
+MIT — see [LICENSE](LICENSE).

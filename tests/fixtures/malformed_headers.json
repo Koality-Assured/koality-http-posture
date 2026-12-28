@@ -1,0 +1,15 @@
+{
+  "url": "https://example.invalid/login",
+  "status": 200,
+  "redirect_chain": [],
+  "headers": [
+    ["Content-Security-Policy", "   "],
+    ["Strict-Transport-Security", "max-age=31536000"],
+    ["X-Content-Type-Options", "sniff"],
+    ["X-Frame-Options", "ALLOW-FROM https://partner.invalid"],
+    ["Referrer-Policy", "strict-origin-when-cross-origin, bogus-token"],
+    ["Permissions-Policy", "geolocation=(self"],
+    ["Cross-Origin-Opener-Policy", "invalid-coop"]
+  ],
+  "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
