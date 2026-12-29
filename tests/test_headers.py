@@ -80,8 +80,8 @@ def test_case_variation_matches_case_insensitively() -> None:
     assert evaluate_headers(capture) == []
 
 
-def test_csp_and_hsts_are_presence_only_in_slice_0() -> None:
-    # Weak CSP and max-age=0 HSTS are intentionally NOT evaluated until Slices 1 and 2.
+def test_csp_is_structurally_evaluated_and_hsts_is_presence_only_in_slice_1() -> None:
+    # Weak CSP is structurally evaluated in Slice 1; HSTS max-age=0 waits for Slice 2.
     capture = HttpResponseCapture(
         url="https://example.invalid/",
         status=200,
@@ -95,7 +95,10 @@ def test_csp_and_hsts_are_presence_only_in_slice_0() -> None:
             ("Cross-Origin-Opener-Policy", "same-origin"),
         ),
     )
-    assert evaluate_headers(capture) == []
+    rules = set(_rule_ids(capture))
+    assert "http-csp-script-src-unsafe-inline" in rules
+    assert "http-csp-script-src-wildcard" in rules
+    assert not any(r.startswith("http-header-hsts-") for r in rules)
 
 
 def test_hsts_over_plain_http_reports_info_observation() -> None:
@@ -103,7 +106,10 @@ def test_hsts_over_plain_http_reports_info_observation() -> None:
         url="http://example.invalid/",
         status=200,
         headers=(
-            ("Content-Security-Policy", "default-src 'self'"),
+            (
+                "Content-Security-Policy",
+                "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            ),
             ("Strict-Transport-Security", "max-age=31536000"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "DENY"),
@@ -123,7 +129,10 @@ def test_weak_referrer_policy_and_coop_observations() -> None:
         url="https://example.invalid/",
         status=200,
         headers=(
-            ("Content-Security-Policy", "default-src 'self'"),
+            (
+                "Content-Security-Policy",
+                "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            ),
             ("Strict-Transport-Security", "max-age=31536000"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "DENY"),
@@ -144,7 +153,10 @@ def test_no_referrer_when_downgrade_is_low() -> None:
         url="https://example.invalid/",
         status=200,
         headers=(
-            ("Content-Security-Policy", "default-src 'self'"),
+            (
+                "Content-Security-Policy",
+                "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            ),
             ("Strict-Transport-Security", "max-age=31536000"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "DENY"),
@@ -163,7 +175,10 @@ def test_xfo_allow_from_word_boundary() -> None:
         url="https://example.invalid/",
         status=200,
         headers=(
-            ("Content-Security-Policy", "default-src 'self'"),
+            (
+                "Content-Security-Policy",
+                "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            ),
             ("Strict-Transport-Security", "max-age=31536000"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "ALLOW-FROMAGE"),
@@ -183,7 +198,10 @@ def test_coop_allows_report_to_parameter_and_rejects_bad_params() -> None:
         url="https://example.invalid/",
         status=200,
         headers=(
-            ("Content-Security-Policy", "default-src 'self'"),
+            (
+                "Content-Security-Policy",
+                "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            ),
             ("Strict-Transport-Security", "max-age=31536000"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "DENY"),
@@ -198,7 +216,10 @@ def test_coop_allows_report_to_parameter_and_rejects_bad_params() -> None:
         url="https://example.invalid/",
         status=200,
         headers=(
-            ("Content-Security-Policy", "default-src 'self'"),
+            (
+                "Content-Security-Policy",
+                "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            ),
             ("Strict-Transport-Security", "max-age=31536000"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "DENY"),

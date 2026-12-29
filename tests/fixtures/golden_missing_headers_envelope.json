@@ -14,6 +14,7 @@
   },
   "ext_http_checks_evaluated": [
     "content-security-policy",
+    "content-security-policy-report-only",
     "cross-origin-opener-policy",
     "permissions-policy",
     "referrer-policy",
@@ -21,8 +22,9 @@
     "x-content-type-options",
     "x-frame-options"
   ],
+  "ext_http_csp_policies": [],
   "ext_http_mode": "offline-replay",
-  "ext_http_slice": "0",
+  "ext_http_slice": "1",
   "findings": [
     {
       "confidence": "high",
@@ -91,7 +93,7 @@
         "endpoint": "https://example.invalid/",
         "path": "/"
       },
-      "message": "Observation: Content-Security-Policy header is absent. Slice 0 performs presence checking only; structural CSP3 directive parsing is planned for Slice 1.",
+      "message": "Observation: Content-Security-Policy header is absent.",
       "rule_id": "http-header-csp-missing",
       "rule_version": "0.1.0",
       "scanner": {
@@ -215,7 +217,7 @@
     }
   ],
   "pack": {
-    "name": "http-headers-slice0",
+    "name": "http-headers-slice1",
     "version": "0.1.0"
   }
 }

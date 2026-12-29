@@ -28,6 +28,7 @@ def test_emitted_envelopes_validate_against_vendored_schema() -> None:
         "malformed_headers.json",
         "duplicate_headers.json",
         "case_variation.json",
+        "csp_complex.json",
     ):
         capture = load_capture_file(FIXTURES / name)
         envelope = grade_capture(capture, validate=False)
@@ -129,6 +130,22 @@ def test_ext_http_capture_url_strips_userinfo_query_and_fragment() -> None:
     assert "secret" not in rendered
     assert "token" not in rendered
     assert "frag" not in rendered
+
+
+def test_passing_policy_still_emits_top_level_csp_tree() -> None:
+    capture = load_capture_file(FIXTURES / "pass_all_headers.json")
+    envelope = grade_capture(capture)
+    assert envelope["ext_http_slice"] == "1"
+    assert envelope["findings"] == []
+    assert len(envelope["ext_http_csp_policies"]) == 1
+    tree = envelope["ext_http_csp_policies"][0]
+    assert tree["report_only"] is False
+    assert [d["name"] for d in tree["directives"]] == [
+        "default-src",
+        "object-src",
+        "base-uri",
+        "frame-ancestors",
+    ]
 
 
 def test_validate_envelope_rejects_trailing_newlines_strictly() -> None:

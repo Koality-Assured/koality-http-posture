@@ -1,0 +1,22 @@
+{
+  "url": "https://example.invalid/app",
+  "status": 200,
+  "redirect_chain": [],
+  "headers": [
+    [
+      "Content-Security-Policy",
+      "default-src 'self'; script-src 'nonce-rAnd0m123' 'strict-dynamic' 'unsafe-inline' 'sha256-AbCdEf0123456789+/=' https://*.cdn.example.invalid:8443/js/ 'unsafe-eval' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; script-src 'self'; img-src self https://img.example.invalid; report-uri /csp-report; report-to csp-endpoint, default-src 'self'; script-src 'unsafe-inline' * https://*.static.example.invalid blob: http:; object-src 'self'"
+    ],
+    [
+      "Content-Security-Policy-Report-Only",
+      "default-src 'none'; script-src 'self' 'sha384-AbCd' 'sha512-EfGh' 'wasm-unsafe-eval' 'unsafe-hashes' 'report-sample'; object-src 'none'; base-uri 'none'"
+    ],
+    ["Strict-Transport-Security", "max-age=31536000; includeSubDomains"],
+    ["X-Content-Type-Options", "nosniff"],
+    ["X-Frame-Options", "DENY"],
+    ["Referrer-Policy", "strict-origin-when-cross-origin"],
+    ["Permissions-Policy", "camera=(), microphone=(), geolocation=()"],
+    ["Cross-Origin-Opener-Policy", "same-origin"]
+  ],
+  "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
