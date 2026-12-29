@@ -316,29 +316,35 @@ def detect_redirect_downgrades(
                 }
             )
 
-    # Also detect an unfollowed 3xx final response redirecting from HTTPS to HTTP.
+    # Also detect unfollowed 3xx final responses redirecting from HTTPS to HTTP.
     if capture.status in (301, 302, 303, 307, 308):
         final_scheme = urlsplit(capture.url).scheme.lower()
         if final_scheme == "https":
+            from_url = endpoint_location(capture.url)[1]
+            seen_targets: set[str] = set()
             for name, value in capture.headers:
-                if _ascii_lower(name) == "location":
-                    candidate = value.strip()
-                    if not candidate:
-                        continue
-                    try:
-                        resolved = urljoin(capture.url, candidate)
-                        if urlsplit(resolved).scheme.lower() == "http":
-                            downgrades.append(
-                                {
-                                    "from_url": endpoint_location(capture.url)[1],
-                                    "hop_index": len(capture.redirect_chain),
-                                    "status": capture.status,
-                                    "to_url": endpoint_location(resolved)[1],
-                                }
-                            )
-                    except ValueError:
-                        continue
-                    break
+                if _ascii_lower(name) != "location":
+                    continue
+                candidate = value.strip()
+                if not candidate:
+                    continue
+                try:
+                    resolved = urljoin(capture.url, candidate)
+                    if urlsplit(resolved).scheme.lower() == "http":
+                        to_url = endpoint_location(resolved)[1]
+                        if to_url in seen_targets:
+                            continue
+                        seen_targets.add(to_url)
+                        downgrades.append(
+                            {
+                                "from_url": from_url,
+                                "hop_index": len(capture.redirect_chain),
+                                "status": capture.status,
+                                "to_url": to_url,
+                            }
+                        )
+                except ValueError:
+                    continue
 
     return downgrades
 
@@ -439,6 +445,17 @@ def evaluate_hsts(
         return findings, base_summary
 
     obs_tuple = tuple(observed)
+    # Per RFC 6797 §8.1, parse and evaluate the first STS header field as effective
+    # before emitting duplicate/directive findings so all findings carry live summary data.
+    parsed = parse_hsts_header(observed[0][1])
+    summary = {
+        **parsed.to_summary(),
+        "duplicate_headers": len(observed) > 1,
+        "header_count": len(observed),
+        "redirect_downgrades": downgrades,
+        "scheme": scheme,
+    }
+
     if len(observed) > 1:
         findings.append(
             {
@@ -453,46 +470,9 @@ def evaluate_hsts(
                 "observed_headers": obs_tuple,
                 "check_scope": "presence+directives",
                 "reference": HSTS_REFS["duplicate_header"],
-                "hsts_evidence": base_summary,
-            }
-        )
-
-    # Per RFC 6797 §8.1, evaluate the first STS header field as effective.
-    if not _strip_ows(observed[0][1]):
-        parsed = parse_hsts_header(observed[0][1])
-        summary = {
-            **parsed.to_summary(),
-            "duplicate_headers": len(observed) > 1,
-            "header_count": len(observed),
-            "redirect_downgrades": downgrades,
-            "scheme": scheme,
-        }
-        findings.append(
-            {
-                "rule_id": "http-header-hsts-malformed",
-                "severity": "medium",
-                "confidence": "high",
-                "header": header,
-                "message": (
-                    "Observation: Strict-Transport-Security header is malformed per RFC 6797 §6.1: "
-                    "empty header value."
-                ),
-                "observed_headers": obs_tuple,
-                "check_scope": "presence+directives",
-                "reference": HSTS_REFS["syntax"],
                 "hsts_evidence": summary,
             }
         )
-        return findings, summary
-
-    parsed = parse_hsts_header(observed[0][1])
-    summary = {
-        **parsed.to_summary(),
-        "duplicate_headers": len(observed) > 1,
-        "header_count": len(observed),
-        "redirect_downgrades": downgrades,
-        "scheme": scheme,
-    }
 
     if not parsed.valid_syntax or not parsed.max_age_valid:
         reason = "; ".join(parsed.errors) if parsed.errors else "malformed syntax"
@@ -571,7 +551,11 @@ def evaluate_hsts(
                 }
             )
 
-    if policy.require_include_subdomains and not parsed.include_subdomains:
+    if (
+        parsed.valid_syntax
+        and policy.require_include_subdomains
+        and not parsed.include_subdomains
+    ):
         findings.append(
             {
                 "rule_id": "http-header-hsts-missing-include-subdomains",

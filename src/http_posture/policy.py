@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import importlib.resources
+import os
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -11,6 +13,9 @@ from typing import Any
 from http_posture.models import InputError, strict_json_loads
 
 DEFAULT_POLICY_FILENAME = "http-headers-slice2.json"
+MAX_POLICY_BYTES = 1024 * 1024  # 1 MiB ceiling for policy pack JSON files.
+# Match hsts._MAX_INT_DIGITS = 18 so comparisons stay bounded and JSON-safe.
+MAX_MAX_AGE_SECONDS = 10**18 - 1
 
 _ALLOWED_ROOT_KEYS = frozenset({"name", "version", "hsts", "cookies"})
 _ALLOWED_HSTS_KEYS = frozenset(
@@ -25,7 +30,13 @@ _ALLOWED_COOKIE_KEYS = frozenset(
         "enforce_prefixes",
     }
 )
-_SEMVER_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z")
+# Strict SemVer 2.0.0: no leading zeros on numeric identifiers, no empty dot identifiers.
+_SEMVER_RE = re.compile(
+    r"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+    r"(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+    r"(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\Z"
+)
 _VALID_SAMESITE_CANONICAL: dict[str, str] = {
     "strict": "Strict",
     "lax": "Lax",
@@ -70,11 +81,21 @@ def _require_bool(obj: dict[str, Any], key: str, section: str) -> bool:
     return val
 
 
-def _require_non_neg_int(obj: dict[str, Any], key: str, section: str) -> int:
+def _require_non_neg_int(
+    obj: dict[str, Any],
+    key: str,
+    section: str,
+    *,
+    max_value: int | None = None,
+) -> int:
     val = obj[key]
     if isinstance(val, bool) or not isinstance(val, int) or val < 0:
         raise InputError(
             f"Policy field '{section}.{key}' must be a non-negative integer"
+        )
+    if max_value is not None and val > max_value:
+        raise InputError(
+            f"Policy field '{section}.{key}' exceeds maximum allowed value ({max_value})"
         )
     return val
 
@@ -126,7 +147,10 @@ def parse_policy_dict(raw: Any) -> PolicyPack:
             raise InputError(f"Policy 'hsts' is missing required field '{req}'")
     hsts_policy = HstsPolicy(
         min_max_age_seconds=_require_non_neg_int(
-            hsts_raw, "min_max_age_seconds", "hsts"
+            hsts_raw,
+            "min_max_age_seconds",
+            "hsts",
+            max_value=MAX_MAX_AGE_SECONDS,
         ),
         require_include_subdomains=_require_bool(
             hsts_raw, "require_include_subdomains", "hsts"
@@ -207,20 +231,78 @@ def _default_policy_path() -> Path:
     )
 
 
-def load_policy_file(path: str | Path) -> PolicyPack:
-    """Load and strictly validate a versioned policy pack JSON file."""
-    file_path = Path(path)
-    if not file_path.is_file():
-        raise InputError(f"Policy pack file not found: {file_path}")
-    try:
-        text = file_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+def _is_reparse_point(path: Path, st: os.stat_result) -> bool:
+    """Return True for symlinks, NTFS junctions, or Windows reparse points."""
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None and isjunction(path):
+        return True
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    if reparse_flag and (getattr(st, "st_file_attributes", 0) & reparse_flag):
+        return True
+    return False
+
+
+def _validate_policy_path_no_links(path: str | Path) -> Path:
+    """Walk every ancestor component without resolving links; reject symlinks/junctions."""
+    # os.path.abspath does NOT dereference symlinks or NTFS junctions (unlike Path.resolve).
+    abs_path = Path(os.path.abspath(os.fspath(path)))
+    chain = list(reversed(abs_path.parents)) + [abs_path]
+
+    target_stat: os.stat_result | None = None
+    for component in chain:
+        try:
+            st = os.lstat(component)
+        except FileNotFoundError as exc:
+            raise InputError(f"Policy pack file not found: {path}") from exc
+        except OSError as exc:
+            raise InputError(
+                f"Failed to inspect policy pack path '{component}': {exc}"
+            ) from exc
+        if _is_reparse_point(component, st):
+            raise InputError(
+                f"Refusing symlink or NTFS junction in policy pack path: {component}"
+            )
+        target_stat = st
+
+    if target_stat is None or not stat.S_ISREG(target_stat.st_mode):
+        raise InputError(f"Policy pack path must be a regular file: {path}")
+    if target_stat.st_size > MAX_POLICY_BYTES:
         raise InputError(
-            f"Failed to read UTF-8 policy pack '{file_path}': {exc}"
-        ) from exc
-    return parse_policy_dict(strict_json_loads(text))
+            f"Policy pack file exceeds maximum allowed size ({MAX_POLICY_BYTES} bytes): {path}"
+        )
+    return abs_path
+
+
+def _read_policy_bytes_bounded(path: Path) -> str:
+    try:
+        with path.open("rb") as fh:
+            raw = fh.read(MAX_POLICY_BYTES + 1)
+    except OSError as exc:
+        raise InputError(f"Failed to read policy pack '{path}': {exc}") from exc
+    if len(raw) > MAX_POLICY_BYTES:
+        raise InputError(
+            f"Policy pack file exceeds maximum allowed size ({MAX_POLICY_BYTES} bytes): {path}"
+        )
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise InputError(f"Failed to decode UTF-8 policy pack '{path}': {exc}") from exc
+
+
+def load_policy_file(path: str | Path) -> PolicyPack:
+    """Load and strictly validate a versioned policy pack JSON file.
+
+    Rejects symlinks/NTFS junctions anywhere in the path and enforces MAX_POLICY_BYTES.
+    """
+    safe_path = _validate_policy_path_no_links(path)
+    return parse_policy_dict(strict_json_loads(_read_policy_bytes_bounded(safe_path)))
 
 
 def load_default_policy() -> PolicyPack:
     """Load the bundled default Slice 2 policy pack."""
-    return load_policy_file(_default_policy_path())
+    default_path = _default_policy_path()
+    return parse_policy_dict(
+        strict_json_loads(_read_policy_bytes_bounded(default_path))
+    )

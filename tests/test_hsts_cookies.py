@@ -17,7 +17,13 @@ from http_posture.models import (
     RedirectHop,
     load_capture_file,
 )
-from http_posture.policy import load_default_policy, load_policy_file, parse_policy_dict
+from http_posture.policy import (
+    MAX_MAX_AGE_SECONDS,
+    MAX_POLICY_BYTES,
+    load_default_policy,
+    load_policy_file,
+    parse_policy_dict,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 STRICT_BASE_HEADERS = (
@@ -110,15 +116,20 @@ def test_hsts_short_max_age_fixture() -> None:
 def test_hsts_malformed_duplicate_fixture() -> None:
     capture = load_capture_file(FIXTURES / "hsts_malformed_duplicate.json")
     envelope = grade_capture(capture)
-    rules = {f["rule_id"]: f["severity"] for f in envelope["findings"]}
-    assert rules == {
+    by_rule = {f["rule_id"]: f for f in envelope["findings"]}
+    assert {rid: f["severity"] for rid, f in by_rule.items()} == {
         "http-header-hsts-duplicate": "low",
         "http-header-hsts-duplicate-directive": "medium",
         "http-header-hsts-malformed": "medium",
-        "http-header-hsts-missing-include-subdomains": "low",
     }
     # Second header's max-age=0 must NOT be evaluated per RFC 6797 §8.1.
-    assert "http-header-hsts-max-age-zero" not in rules
+    assert "http-header-hsts-max-age-zero" not in by_rule
+    # Duplicate finding must carry live parsed summary (not stale base_summary).
+    dup_ev = by_rule["http-header-hsts-duplicate"]["ext_http_hsts"]
+    assert dup_ev["max_age"] == 31536000
+    assert dup_ev["duplicate_headers"] is True
+    assert dup_ev["header_count"] == 2
+    assert len(dup_ev["duplicate_directives"]) == 1
 
 
 def test_hsts_no_subdomains_and_preload_caveat_fixture() -> None:
@@ -173,6 +184,33 @@ def test_hsts_unfollowed_final_3xx_https_to_http_downgrade() -> None:
     )
 
 
+def test_hsts_unfollowed_final_3xx_multiple_location_headers() -> None:
+    capture = HttpResponseCapture(
+        url="https://example.invalid/old",
+        status=302,
+        headers=STRICT_BASE_HEADERS
+        + (
+            STRICT_HSTS,
+            ("Location", "https://example.invalid/safe"),
+            ("Location", "http://first.invalid/a?tok=1"),
+            ("Location", "http://first.invalid/a?tok=2"),  # duplicate redacted target
+            ("Location", "http://second.invalid/b?tok=3"),
+        ),
+    )
+    envelope = grade_capture(capture)
+    rendered = serialize_envelope(envelope)
+    assert "tok=" not in rendered
+    downgrades = [
+        f
+        for f in envelope["findings"]
+        if f["rule_id"] == "http-hsts-redirect-downgrade"
+    ]
+    assert len(downgrades) == 2
+    msgs = "\n".join(f["message"] for f in downgrades)
+    assert "http://first.invalid/a" in msgs
+    assert "http://second.invalid/b" in msgs
+
+
 def test_hsts_policy_pack_override_changes_thresholds() -> None:
     capture = load_capture_file(FIXTURES / "hsts_short_max_age.json")
     relaxed = parse_policy_dict(
@@ -224,6 +262,53 @@ def test_cookie_malformed_without_equals_redacts_raw_token() -> None:
     assert parsed.malformed is True
     assert "RAW_SECRET_NO_EQUALS" not in parsed.redacted_header
     assert parsed.redacted_header == "<REDACTED>"
+
+
+@pytest.mark.parametrize(
+    ("raw_cookie", "forbidden"),
+    [
+        ('sess="VAL_WITH;SEMI"', ("VAL_WITH", "SEMI")),
+        ("k2=VAL2; BARE_SECRET_FLAG", ("VAL2", "BARE_SECRET_FLAG")),
+        ('sid="a;SECRET_PART=123"; Secure', ("SECRET_PART", "123")),
+        (
+            "sid=VAL_ABC; MY_SECRET_NAME=val_xyz",
+            ("VAL_ABC", "MY_SECRET_NAME", "val_xyz"),
+        ),
+        ('sess="UNCLOSED;LEAK_TAIL; HttpOnly', ("UNCLOSED", "LEAK_TAIL")),
+        ("bad name SECRET_NM=VAL_NM; Secure", ("SECRET_NM", "VAL_NM")),
+        ("sid=VAL_EXP; Expires=Wed, 21 Oct 2026 SECRET_EXP", ("VAL_EXP", "SECRET_EXP")),
+    ],
+)
+def test_cookie_redaction_blocks_all_leak_vectors(
+    raw_cookie: str, forbidden: tuple[str, ...]
+) -> None:
+    capture = HttpResponseCapture(
+        url="https://example.invalid/",
+        status=200,
+        headers=STRICT_BASE_HEADERS + (STRICT_HSTS, ("Set-Cookie", raw_cookie)),
+    )
+    envelope = grade_capture(capture)
+    rendered = serialize_envelope(envelope)
+    for token in forbidden:
+        assert token not in rendered, f"leaked {token!r} from {raw_cookie!r}"
+
+
+def test_cookie_samesite_duplicate_is_surfaced() -> None:
+    capture = HttpResponseCapture(
+        url="https://example.invalid/",
+        status=200,
+        headers=STRICT_BASE_HEADERS
+        + (
+            STRICT_HSTS,
+            ("Set-Cookie", "sid=abc; Secure; HttpOnly; SameSite=Strict; SameSite=Lax"),
+        ),
+    )
+    envelope = grade_capture(capture)
+    assert envelope["ext_http_cookies"][0]["samesite_duplicate"] is True
+    assert envelope["ext_http_cookies"][0]["samesite"] == "lax"
+    assert [(f["rule_id"], f["severity"]) for f in envelope["findings"]] == [
+        ("http-cookie-samesite-duplicate", "info")
+    ]
 
 
 def test_cookies_redirect_and_flags_fixture_redacts_all_secrets() -> None:
@@ -443,11 +528,138 @@ def test_default_policy_loads_slice2_pack() -> None:
                 "enforce_prefixes": True,
             },
         },
+        {
+            "name": "x",
+            "version": "1.0.0",
+            "hsts": {
+                "min_max_age_seconds": MAX_MAX_AGE_SECONDS + 1,
+                "require_include_subdomains": True,
+                "note_preload": True,
+            },
+            "cookies": {
+                "require_secure": True,
+                "require_httponly": True,
+                "require_samesite": True,
+                "allowed_samesite": ["Lax"],
+                "enforce_prefixes": True,
+            },
+        },
+        *[
+            {
+                "name": "x",
+                "version": bad_ver,
+                "hsts": {
+                    "min_max_age_seconds": 1,
+                    "require_include_subdomains": True,
+                    "note_preload": True,
+                },
+                "cookies": {
+                    "require_secure": True,
+                    "require_httponly": True,
+                    "require_samesite": True,
+                    "allowed_samesite": ["Lax"],
+                    "enforce_prefixes": True,
+                },
+            }
+            for bad_ver in (
+                "01.2.3",
+                "1.02.3",
+                "1.2.03",
+                "1.2.3-01",
+                "1.2.3-a..b",
+                "1.2.3-",
+            )
+        ],
     ],
 )
 def test_policy_pack_rejects_invalid_shapes(bad_policy: object) -> None:
     with pytest.raises(InputError):
         parse_policy_dict(bad_policy)
+
+
+def test_policy_file_rejects_oversized_and_4300_digit_values(tmp_path) -> None:
+    huge = tmp_path / "huge.json"
+    huge.write_bytes(b" " * (MAX_POLICY_BYTES + 1))
+    with pytest.raises(InputError, match="maximum allowed size"):
+        load_policy_file(huge)
+
+    digits = tmp_path / "digits.json"
+    digits.write_text(
+        '{"name":"x","version":"1.0.0","hsts":{"min_max_age_seconds":'
+        + "9" * 5000
+        + ',"require_include_subdomains":true,"note_preload":true},'
+        '"cookies":{"require_secure":true,"require_httponly":true,'
+        '"require_samesite":true,"allowed_samesite":["Lax"],"enforce_prefixes":true}}',
+        encoding="utf-8",
+    )
+    with pytest.raises(InputError):
+        load_policy_file(digits)
+
+
+def test_policy_file_rejects_symlink(tmp_path) -> None:
+    target = tmp_path / "real.json"
+    target.write_text(
+        (
+            Path(__file__).resolve().parents[1]
+            / "policies"
+            / "http-headers-slice2.json"
+        ).read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    link = tmp_path / "link.json"
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable in this environment")
+    with pytest.raises(InputError, match="symlink|junction"):
+        load_policy_file(link)
+
+
+def test_policy_file_rejects_windows_junction_ancestor(tmp_path) -> None:
+    import subprocess
+    import sys
+
+    if sys.platform != "win32":
+        pytest.skip("Windows NTFS junction test")
+    real_dir = tmp_path / "real_dir"
+    real_dir.mkdir()
+    (real_dir / "policy.json").write_text(
+        (
+            Path(__file__).resolve().parents[1]
+            / "policies"
+            / "http-headers-slice2.json"
+        ).read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    junction_dir = tmp_path / "junction_dir"
+    res = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction_dir), str(real_dir)],
+        capture_output=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        pytest.skip("mklink /J unavailable in this environment")
+    try:
+        with pytest.raises(InputError, match="symlink|junction"):
+            load_policy_file(junction_dir / "policy.json")
+        assert (
+            main(
+                [
+                    "grade",
+                    "--input",
+                    str(FIXTURES / "pass_all_headers.json"),
+                    "--policy",
+                    str(junction_dir / "policy.json"),
+                ]
+            )
+            == 3
+        )
+    finally:
+        subprocess.run(
+            ["cmd", "/c", "rmdir", str(junction_dir)],
+            capture_output=True,
+            check=False,
+        )
 
 
 def test_cli_policy_flag_and_invalid_policy_exit_three(tmp_path) -> None:

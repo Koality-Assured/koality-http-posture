@@ -5,8 +5,10 @@ chain (including intermediate redirect hops and the final response) against the
 active versioned policy pack.
 
 Security invariant: raw cookie values are NEVER echoed in findings, observed
-headers, evidence hashes, or envelope metadata. Every value is replaced with
-`<REDACTED>` during parsing before any downstream object is constructed.
+headers, evidence hashes, or envelope metadata. Every cookie value, malformed
+segment, non-token cookie name, unknown attribute name, and bare unknown flag
+is replaced with `<REDACTED>` during parsing before any downstream object is
+constructed.
 """
 
 from __future__ import annotations
@@ -39,6 +41,8 @@ _VALID_SAMESITE_CANONICAL: dict[str, str] = {
     "none": "None",
 }
 _SAFE_PRIORITY_VALUES: frozenset[str] = frozenset({"low", "medium", "high"})
+# RFC 6265 §4.1.1 / RFC 9110 §5.6.2 token characters (strict \A...\Z).
+_TOKEN_RE = re.compile(r"\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
 _SIGNED_INT_RE = re.compile(r"\A-?[0-9]+\Z")
 _DOMAIN_SAFE_RE = re.compile(r"\A\.?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\Z")
 
@@ -55,6 +59,68 @@ def _sanitize_path(raw_path: str) -> str:
     # Strip any accidental query or fragment from Path attribute before emitting.
     no_frag = raw_path.split("#", 1)[0]
     return no_frag.split("?", 1)[0]
+
+
+def _split_cookie_segments(value: str) -> tuple[list[str], bool]:
+    """Split a Set-Cookie header on unquoted semicolons; return `(segments, quotes_ok)`.
+
+    If an unclosed quote or dangling escape is encountered, `quotes_ok` is False so
+    the caller can safely redact everything following the cookie name.
+    """
+    segments: list[str] = []
+    current: list[str] = []
+    in_quotes = False
+    escaped = False
+
+    for ch in value:
+        if in_quotes:
+            current.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quotes = False
+            continue
+
+        if ch == '"':
+            in_quotes = True
+            current.append(ch)
+        elif ch == ";":
+            segments.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+
+    if in_quotes or escaped:
+        return [], False
+    segments.append("".join(current))
+    return segments, True
+
+
+def _malformed_cookie(
+    *,
+    name: str | None = None,
+    redacted_header: str = REDACTED_MARKER,
+) -> ParsedCookie:
+    return ParsedCookie(
+        malformed=True,
+        name=name,
+        prefix=None,
+        secure=False,
+        httponly=False,
+        samesite_present=False,
+        samesite=None,
+        samesite_invalid=False,
+        samesite_duplicate=False,
+        domain_present=False,
+        path_present=False,
+        path=None,
+        path_is_root=False,
+        partitioned=False,
+        redacted_header=redacted_header,
+        canonical_redacted=redacted_header,
+    )
 
 
 @dataclass(frozen=True)
@@ -103,6 +169,7 @@ class ParsedCookie:
             "response_role": response_role,
             "response_url": response_url,
             "samesite": self.samesite,
+            "samesite_duplicate": self.samesite_duplicate,
             "samesite_invalid": self.samesite_invalid,
             "samesite_present": self.samesite_present,
             "scheme": scheme,
@@ -115,58 +182,49 @@ def parse_set_cookie(raw: str) -> ParsedCookie:
     """Parse and immediately redact a single Set-Cookie header field value."""
     stripped = _strip_ascii_ws(raw)
     if not stripped:
-        return ParsedCookie(
-            malformed=True,
-            name=None,
-            prefix=None,
-            secure=False,
-            httponly=False,
-            samesite_present=False,
-            samesite=None,
-            samesite_invalid=False,
-            samesite_duplicate=False,
-            domain_present=False,
-            path_present=False,
-            path=None,
-            path_is_root=False,
-            partitioned=False,
-            redacted_header=REDACTED_MARKER,
-            canonical_redacted=REDACTED_MARKER,
-        )
+        return _malformed_cookie()
 
-    parts = stripped.split(";")
+    parts, quotes_ok = _split_cookie_segments(stripped)
+    if not quotes_ok:
+        # Unclosed quote: never echo anything after '=' (or the whole header if name is non-token).
+        prefix_part = stripped.split(";", 1)[0]
+        if "=" in prefix_part:
+            cand_name = _strip_ascii_ws(prefix_part.partition("=")[0])
+            if cand_name and _TOKEN_RE.fullmatch(cand_name):
+                return _malformed_cookie(
+                    name=cand_name,
+                    redacted_header=f"{cand_name}={REDACTED_MARKER}",
+                )
+        return _malformed_cookie()
+
     cookie_pair = _strip_ascii_ws(parts[0])
     if "=" not in cookie_pair:
         # Never echo a bare token that might itself be a secret value.
-        return ParsedCookie(
-            malformed=True,
-            name=None,
-            prefix=None,
-            secure=False,
-            httponly=False,
-            samesite_present=False,
-            samesite=None,
-            samesite_invalid=False,
-            samesite_duplicate=False,
-            domain_present=False,
-            path_present=False,
-            path=None,
-            path_is_root=False,
-            partitioned=False,
-            redacted_header=REDACTED_MARKER,
-            canonical_redacted=REDACTED_MARKER,
-        )
+        return _malformed_cookie()
 
     name_raw, _, _ = cookie_pair.partition("=")
     name = _strip_ascii_ws(name_raw)
-    redacted_pair = f"{name}={REDACTED_MARKER}" if name else f"={REDACTED_MARKER}"
+    if name == "":
+        safe_name: str | None = ""
+        redacted_pair = f"={REDACTED_MARKER}"
+        name_malformed = False
+    elif _TOKEN_RE.fullmatch(name):
+        safe_name = name
+        redacted_pair = f"{name}={REDACTED_MARKER}"
+        name_malformed = False
+    else:
+        # Non-token cookie name may contain injected/sensitive text; redact it entirely.
+        safe_name = REDACTED_MARKER
+        redacted_pair = f"{REDACTED_MARKER}={REDACTED_MARKER}"
+        name_malformed = True
 
     # Per RFC 6265bis §4.1.3, cookie prefix matching is strictly case-sensitive.
     prefix: str | None = None
-    if name.startswith("__Host-"):
-        prefix = "__Host-"
-    elif name.startswith("__Secure-"):
-        prefix = "__Secure-"
+    if not name_malformed and safe_name:
+        if safe_name.startswith("__Host-"):
+            prefix = "__Host-"
+        elif safe_name.startswith("__Secure-"):
+            prefix = "__Secure-"
 
     secure = False
     httponly = False
@@ -194,6 +252,15 @@ def parse_set_cookie(raw: str) -> ParsedCookie:
             attr_name = item
             attr_val = ""
             has_eq = False
+
+        if not attr_name or not _TOKEN_RE.fullmatch(attr_name):
+            # Non-token attribute name could hold leaked cookie value text.
+            redacted = (
+                f"{REDACTED_MARKER}={REDACTED_MARKER}" if has_eq else REDACTED_MARKER
+            )
+            redacted_attrs.append(redacted)
+            canonical_attrs.append(redacted)
+            continue
 
         attr_key = _ascii_lower(attr_name)
 
@@ -270,6 +337,13 @@ def parse_set_cookie(raw: str) -> ParsedCookie:
             else:
                 redacted_attrs.append(attr_name)
                 canonical_attrs.append("Max-Age")
+        elif attr_key == "expires":
+            if has_eq:
+                redacted_attrs.append(f"{attr_name}={REDACTED_MARKER}")
+                canonical_attrs.append(f"Expires={REDACTED_MARKER}")
+            else:
+                redacted_attrs.append(attr_name)
+                canonical_attrs.append("Expires")
         elif attr_key == "priority":
             if has_eq and _ascii_lower(attr_val) in _SAFE_PRIORITY_VALUES:
                 redacted_attrs.append(f"{attr_name}={attr_val}")
@@ -281,13 +355,13 @@ def parse_set_cookie(raw: str) -> ParsedCookie:
                 redacted_attrs.append(attr_name)
                 canonical_attrs.append("Priority")
         else:
-            # Unknown or potentially sensitive attributes (e.g., custom tokens): redact value.
-            if has_eq:
-                redacted_attrs.append(f"{attr_name}={REDACTED_MARKER}")
-                canonical_attrs.append(f"{attr_key}={REDACTED_MARKER}")
-            else:
-                redacted_attrs.append(attr_name)
-                canonical_attrs.append(attr_key)
+            # Unknown attribute or bare flag: redact BOTH name and value so secret text
+            # split out of a malformed value can never leak through an attribute slot.
+            redacted = (
+                f"{REDACTED_MARKER}={REDACTED_MARKER}" if has_eq else REDACTED_MARKER
+            )
+            redacted_attrs.append(redacted)
+            canonical_attrs.append(redacted)
 
     samesite_present = bool(samesite_values)
     samesite_duplicate = len(samesite_values) > 1
@@ -296,8 +370,8 @@ def parse_set_cookie(raw: str) -> ParsedCookie:
         samesite_effective = samesite_values[-1]
 
     return ParsedCookie(
-        malformed=False,
-        name=name,
+        malformed=name_malformed,
+        name=safe_name,
         prefix=prefix,
         secure=secure,
         httponly=httponly,
@@ -372,7 +446,12 @@ def evaluate_cookies(
                 "response_url": safe_url,
             }
             observed = ((hdr_name, parsed.redacted_header),)
-            label = f"cookie {parsed.name!r}" if parsed.name else "nameless cookie"
+            if parsed.name == REDACTED_MARKER:
+                label = "cookie <REDACTED>"
+            elif parsed.name:
+                label = f"cookie {parsed.name!r}"
+            else:
+                label = "nameless cookie"
             where = (
                 f"on redirect hop {hop_index} ({safe_url})"
                 if role == "redirect"
@@ -411,7 +490,7 @@ def evaluate_cookies(
                     "low",
                     (
                         f"Observation: Malformed Set-Cookie header {where} "
-                        "(empty value or missing '=' delimiter; value redacted)."
+                        "(empty value, unclosed quote, non-token name, or missing '=' delimiter; value redacted)."
                     ),
                     COOKIE_REFS["rfc6265"],
                 )
@@ -446,6 +525,17 @@ def evaluate_cookies(
                         f"Observation: Set-Cookie for {label} {where} omits the HttpOnly attribute."
                     ),
                     COOKIE_REFS["httponly"],
+                )
+
+            if parsed.samesite_duplicate:
+                _emit(
+                    "http-cookie-samesite-duplicate",
+                    "info",
+                    (
+                        f"Observation: Set-Cookie for {label} {where} contains duplicate "
+                        "SameSite attributes; per RFC 6265bis §5.7.7 the last occurrence is effective."
+                    ),
+                    COOKIE_REFS["samesite"],
                 )
 
             if parsed.samesite_invalid:
