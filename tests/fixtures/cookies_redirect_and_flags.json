@@ -1,0 +1,27 @@
+{
+  "url": "https://example.invalid/dashboard",
+  "status": 200,
+  "redirect_chain": [
+    {
+      "url": "https://example.invalid/login",
+      "status": 302,
+      "headers": [
+        ["Location", "https://example.invalid/dashboard"],
+        ["Set-Cookie", "hop_sid=SECRET_HOP_VALUE_123; Path=/"],
+        ["set-cookie", "hop_ok=SECRET_OK_VALUE_456; sEcUrE; httponly; SAMESITE=lAx; Path=/"]
+      ]
+    }
+  ],
+  "headers": [
+    ["Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"],
+    ["Strict-Transport-Security", "max-age=31536000; includeSubDomains"],
+    ["X-Content-Type-Options", "nosniff"],
+    ["X-Frame-Options", "DENY"],
+    ["Referrer-Policy", "strict-origin-when-cross-origin"],
+    ["Permissions-Policy", "camera=(), microphone=(), geolocation=()"],
+    ["Cross-Origin-Opener-Policy", "same-origin"],
+    ["Set-Cookie", "cross_site=SECRET_CROSS_VALUE_789; HttpOnly; SameSite=None"],
+    ["SET-COOKIE", "bad_ss=SECRET_BADSS_VALUE_000; Secure; HttpOnly; SameSite=TotallyBogus"]
+  ],
+  "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}

@@ -22,15 +22,13 @@ from http_posture import (
     ENGINE_NAME,
     ENVELOPE_VERSION,
     OUTPUT_DIALECT,
-    PACK_NAME,
-    PACK_VERSION,
     __version__,
 )
 from http_posture.headers import (
     EVALUATED_HEADERS,
     HeaderFinding,
     duplicate_header_names,
-    evaluate_headers_and_csp,
+    evaluate_capture,
 )
 from http_posture.models import (
     HttpResponseCapture,
@@ -39,6 +37,7 @@ from http_posture.models import (
     normalize_rfc3339_utc,
     strict_json_loads,
 )
+from http_posture.policy import PolicyPack, load_default_policy
 
 SCHEMA_FILENAME = "findings-envelope-v0.schema.json"
 _HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
@@ -110,13 +109,27 @@ def compute_evidence_hash(finding: HeaderFinding) -> str:
 
     Header names are lowercased per RFC 9110 §5.1 so header-name casing differences do not
     churn `evidence_hash` or `finding_id`, while original casing is preserved in
-    `ext_http_observed_headers`. Structural CSP3 findings include `evidence_context`
-    (policy index, report-only flag, directive, sorted tokens) to avoid collisions across
-    multi-policy headers or duplicate directives.
+    `ext_http_observed_headers`. Structural CSP3, HSTS downgrade, and cookie findings
+    include `evidence_context` to avoid collisions across policies, hops, or cookies.
+    For `set-cookie`, the hash uses the canonical redacted value from `evidence_context`
+    so cookie values are never hashed raw and attribute casing variants stay stable.
     """
+    if (
+        finding.header == "set-cookie"
+        and finding.evidence_context is not None
+        and "canonical_redacted" in finding.evidence_context
+    ):
+        observed_hashed = [
+            [name.lower(), finding.evidence_context["canonical_redacted"]]
+            for name, _ in finding.observed_headers
+        ]
+    else:
+        observed_hashed = [
+            [name.lower(), value] for name, value in finding.observed_headers
+        ]
     payload: dict[str, Any] = {
         "header": finding.header,
-        "observed": [[name.lower(), value] for name, value in finding.observed_headers],
+        "observed": observed_hashed,
     }
     if finding.evidence_context is not None:
         payload["context"] = finding.evidence_context
@@ -241,6 +254,7 @@ def _to_envelope_finding(
     item: HeaderFinding,
     *,
     location: dict[str, str],
+    rule_version: str,
     ingested_at: str,
     scan_time: str | None,
 ) -> dict[str, Any]:
@@ -248,7 +262,7 @@ def _to_envelope_finding(
     finding_id = compute_finding_id(
         scanner_name=ENGINE_NAME,
         rule_id=item.rule_id,
-        rule_version=PACK_VERSION,
+        rule_version=rule_version,
         location=location,
         evidence_hash=evidence_hash,
     )
@@ -270,7 +284,7 @@ def _to_envelope_finding(
         "location": dict(location),
         "message": item.message,
         "rule_id": item.rule_id,
-        "rule_version": PACK_VERSION,
+        "rule_version": rule_version,
         "scanner": {
             "dialect_version": DIALECT_VERSION,
             "name": ENGINE_NAME,
@@ -284,12 +298,17 @@ def _to_envelope_finding(
         finding["ext_http_csp_tree"] = item.csp_tree
     if item.report_only is not None:
         finding["ext_http_report_only"] = item.report_only
+    if item.hsts_evidence is not None:
+        finding["ext_http_hsts"] = item.hsts_evidence
+    if item.cookie_evidence is not None:
+        finding["ext_http_cookie"] = item.cookie_evidence
     return finding
 
 
 def grade_capture(
     capture: HttpResponseCapture,
     *,
+    policy: PolicyPack | None = None,
     ingested_at: str = DEFAULT_INGESTED_AT,
     validate: bool = True,
 ) -> dict[str, Any]:
@@ -299,18 +318,20 @@ def grade_capture(
     except ValueError as exc:
         raise InputError(f"Invalid --ingested-at timestamp: {exc}") from exc
 
+    active_policy = policy if policy is not None else load_default_policy()
     path, endpoint = endpoint_location(capture.url)
     location = {"endpoint": endpoint, "path": path}
 
-    raw_findings, csp_policies = evaluate_headers_and_csp(capture)
+    result = evaluate_capture(capture, policy=active_policy)
     envelope_findings = [
         _to_envelope_finding(
             item,
             location=location,
+            rule_version=active_policy.version,
             ingested_at=normalized_ingested_at,
             scan_time=capture.captured_at,
         )
-        for item in raw_findings
+        for item in result.findings
     ]
     sorted_findings = sorted(
         envelope_findings,
@@ -340,13 +361,15 @@ def grade_capture(
             "url": endpoint,
         },
         "ext_http_checks_evaluated": list(EVALUATED_HEADERS),
-        "ext_http_csp_policies": csp_policies,
+        "ext_http_cookies": result.cookies,
+        "ext_http_csp_policies": result.csp_policies,
+        "ext_http_hsts": result.hsts_summary,
         "ext_http_mode": capture.mode,
-        "ext_http_slice": "1",
+        "ext_http_slice": "2",
         "findings": sorted_findings,
         "pack": {
-            "name": PACK_NAME,
-            "version": PACK_VERSION,
+            "name": active_policy.name,
+            "version": active_policy.version,
         },
     }
 

@@ -12,6 +12,7 @@ from http_posture import DEFAULT_INGESTED_AT, __version__
 from http_posture.capture import DEFAULT_TIMEOUT_SECONDS, capture_live
 from http_posture.envelope import grade_capture, serialize_envelope
 from http_posture.models import InputError, PostureError, load_capture_file
+from http_posture.policy import load_default_policy, load_policy_file
 
 EXIT_PASS = 0
 EXIT_FINDINGS = 1
@@ -53,6 +54,12 @@ def _build_parser() -> _ArgumentParser:
         dest="out_path",
         default=None,
         help="Output path for envelope v0 JSON (defaults to stdout; '-' also writes to stdout).",
+    )
+    grade.add_argument(
+        "--policy",
+        dest="policy_path",
+        default=None,
+        help="Path to a versioned policy pack JSON file (defaults to bundled http-headers-slice2 pack).",
     )
     grade.add_argument(
         "--ingested-at",
@@ -141,7 +148,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             capture = load_capture_file(args.input_path)
 
-        envelope = grade_capture(capture, ingested_at=args.ingested_at)
+        policy = (
+            load_policy_file(args.policy_path)
+            if args.policy_path is not None
+            else load_default_policy()
+        )
+        envelope = grade_capture(
+            capture,
+            policy=policy,
+            ingested_at=args.ingested_at,
+        )
         rendered = serialize_envelope(envelope)
         _write_output(rendered, args.out_path)
         return EXIT_FINDINGS if envelope["findings"] else EXIT_PASS

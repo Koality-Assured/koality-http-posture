@@ -1,9 +1,13 @@
-"""HTTP security header evaluator with structural W3C CSP3 parsing (Slice 1).
+"""HTTP security header evaluator with CSP3, HSTS, and cookie evaluation (Slice 2).
 
 Scope boundary:
 - Content-Security-Policy & Content-Security-Policy-Report-Only: structural CSP3
   parsing and directive evaluation (Slice 1).
-- Strict-Transport-Security: presence check only (directive evaluation is Slice 2).
+- Strict-Transport-Security: RFC 6797 §6.1 directive evaluation and redirect-chain
+  HTTPS-to-HTTP downgrade detection using versioned policy pack thresholds (Slice 2).
+- Set-Cookie: flag (Secure, HttpOnly, SameSite) and prefix (__Host-, __Secure-)
+  evaluation across all responses in the captured redirect chain with value
+  redaction (Slice 2).
 - X-Content-Type-Options, X-Frame-Options, Referrer-Policy, Permissions-Policy,
   Cross-Origin-Opener-Policy: presence, duplicate, and basic value/syntax semantics.
 
@@ -15,15 +19,17 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
 
+from http_posture.cookies import evaluate_cookies
 from http_posture.csp import (
     CSP3_REFS,
     ParsedCspPolicy,
     evaluate_csp_policy,
     parse_csp_headers,
 )
+from http_posture.hsts import evaluate_hsts
 from http_posture.models import HeaderPair, HttpResponseCapture
+from http_posture.policy import PolicyPack, load_default_policy
 
 EVALUATED_HEADERS: tuple[str, ...] = (
     "content-security-policy",
@@ -31,6 +37,7 @@ EVALUATED_HEADERS: tuple[str, ...] = (
     "cross-origin-opener-policy",
     "permissions-policy",
     "referrer-policy",
+    "set-cookie",
     "strict-transport-security",
     "x-content-type-options",
     "x-frame-options",
@@ -80,7 +87,7 @@ _PP_KEY_RE = re.compile(r"^[a-z*][a-z0-9_.*-]*$")
 
 @dataclass(frozen=True)
 class HeaderFinding:
-    """Single deterministic header or CSP3 observation emitted by the evaluator."""
+    """Single deterministic header, CSP3, HSTS, or cookie observation emitted by the evaluator."""
 
     rule_id: str
     severity: str
@@ -93,6 +100,18 @@ class HeaderFinding:
     csp_tree: dict[str, Any] | None = None
     report_only: bool | None = None
     evidence_context: dict[str, Any] | None = None
+    hsts_evidence: dict[str, Any] | None = None
+    cookie_evidence: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class EvaluationResult:
+    """Full structured result from evaluating an HttpResponseCapture against a policy pack."""
+
+    findings: list[HeaderFinding]
+    csp_policies: list[dict[str, Any]]
+    hsts_summary: dict[str, Any]
+    cookies: list[dict[str, Any]]
 
 
 def group_headers_ci(headers: tuple[HeaderPair, ...]) -> dict[str, list[HeaderPair]]:
@@ -207,9 +226,11 @@ def _spec_to_finding(spec: dict[str, Any]) -> HeaderFinding:
         observed_headers=spec["observed_headers"],
         check_scope=spec["check_scope"],
         reference=spec["reference"],
-        csp_tree=spec["csp_tree"],
-        report_only=spec["report_only"],
-        evidence_context=spec["evidence_context"],
+        csp_tree=spec.get("csp_tree"),
+        report_only=spec.get("report_only"),
+        evidence_context=spec.get("evidence_context"),
+        hsts_evidence=spec.get("hsts_evidence"),
+        cookie_evidence=spec.get("cookie_evidence"),
     )
 
 
@@ -310,84 +331,6 @@ def _eval_csp(
             findings.append(_spec_to_finding(spec))
 
     return findings, [policy.to_tree() for policy in all_policies]
-
-
-def _eval_hsts(observed: list[HeaderPair], scheme: str) -> list[HeaderFinding]:
-    header = "strict-transport-security"
-    ref = _SPEC_REFS[header]
-    findings: list[HeaderFinding] = []
-
-    if scheme == "http":
-        if observed:
-            findings.append(
-                HeaderFinding(
-                    rule_id="http-header-hsts-on-http",
-                    severity="info",
-                    confidence="high",
-                    header=header,
-                    message=(
-                        "Observation: Strict-Transport-Security header sent over plain HTTP; "
-                        "per RFC 6797 §7.2 user agents ignore STS received over insecure transport."
-                    ),
-                    observed_headers=tuple(observed),
-                    check_scope="presence",
-                    reference=ref,
-                )
-            )
-        return findings
-
-    if not observed:
-        return [
-            HeaderFinding(
-                rule_id="http-header-hsts-missing",
-                severity="medium",
-                confidence="high",
-                header=header,
-                message=(
-                    "Observation: Strict-Transport-Security header is absent on an HTTPS response. "
-                    "Slice 0 checks presence only; directive evaluation (max-age, includeSubDomains, preload) is planned for Slice 2."
-                ),
-                observed_headers=(),
-                check_scope="presence",
-                reference=ref,
-            )
-        ]
-
-    obs_tuple = tuple(observed)
-    if len(observed) > 1:
-        findings.append(
-            HeaderFinding(
-                rule_id="http-header-hsts-duplicate",
-                severity="low",
-                confidence="high",
-                header=header,
-                message=(
-                    f"Observation: {len(observed)} Strict-Transport-Security headers observed; "
-                    "per RFC 6797 §6.1 user agents process only the first valid STS header field."
-                ),
-                observed_headers=obs_tuple,
-                check_scope="presence",
-                reference=ref,
-            )
-        )
-
-    if any(not value.strip() for _, value in observed):
-        findings.append(
-            HeaderFinding(
-                rule_id="http-header-hsts-malformed",
-                severity="medium",
-                confidence="high",
-                header=header,
-                message=(
-                    "Observation: Strict-Transport-Security header contains an empty or whitespace-only value. "
-                    "Slice 0 checks presence only; directive evaluation is planned for Slice 2."
-                ),
-                observed_headers=obs_tuple,
-                check_scope="presence",
-                reference=ref,
-            )
-        )
-    return findings
 
 
 def _eval_xcto(observed: list[HeaderPair]) -> list[HeaderFinding]:
@@ -779,12 +722,14 @@ def _eval_coop(observed: list[HeaderPair]) -> list[HeaderFinding]:
     return findings
 
 
-def evaluate_headers_and_csp(
+def evaluate_capture(
     capture: HttpResponseCapture,
-) -> tuple[list[HeaderFinding], list[dict[str, Any]]]:
-    """Evaluate all Slice 1 security headers and return `(findings, csp_policies)`."""
+    *,
+    policy: PolicyPack | None = None,
+) -> EvaluationResult:
+    """Evaluate all Slice 2 security headers, CSP3, HSTS, and cookies."""
+    active_policy = policy if policy is not None else load_default_policy()
     grouped = group_headers_ci(capture.headers)
-    scheme = urlsplit(capture.url).scheme.lower()
     findings: list[HeaderFinding] = []
     csp_findings, csp_policies = _eval_csp(
         grouped.get("content-security-policy", []),
@@ -794,13 +739,38 @@ def evaluate_headers_and_csp(
     findings.extend(_eval_coop(grouped.get("cross-origin-opener-policy", [])))
     findings.extend(_eval_permissions_policy(grouped.get("permissions-policy", [])))
     findings.extend(_eval_referrer_policy(grouped.get("referrer-policy", [])))
-    findings.extend(_eval_hsts(grouped.get("strict-transport-security", []), scheme))
+    hsts_specs, hsts_summary = evaluate_hsts(
+        capture,
+        grouped.get("strict-transport-security", []),
+        active_policy.hsts,
+    )
+    findings.extend(_spec_to_finding(spec) for spec in hsts_specs)
+    cookie_specs, cookie_summaries = evaluate_cookies(capture, active_policy.cookies)
+    findings.extend(_spec_to_finding(spec) for spec in cookie_specs)
     findings.extend(_eval_xcto(grouped.get("x-content-type-options", [])))
     findings.extend(_eval_xfo(grouped.get("x-frame-options", [])))
-    return findings, csp_policies
+    return EvaluationResult(
+        findings=findings,
+        csp_policies=csp_policies,
+        hsts_summary=hsts_summary,
+        cookies=cookie_summaries,
+    )
 
 
-def evaluate_headers(capture: HttpResponseCapture) -> list[HeaderFinding]:
-    """Evaluate all security headers (including structural CSP3) on an HttpResponseCapture."""
-    findings, _ = evaluate_headers_and_csp(capture)
-    return findings
+def evaluate_headers_and_csp(
+    capture: HttpResponseCapture,
+    *,
+    policy: PolicyPack | None = None,
+) -> tuple[list[HeaderFinding], list[dict[str, Any]]]:
+    """Evaluate all security headers and return `(findings, csp_policies)`."""
+    result = evaluate_capture(capture, policy=policy)
+    return result.findings, result.csp_policies
+
+
+def evaluate_headers(
+    capture: HttpResponseCapture,
+    *,
+    policy: PolicyPack | None = None,
+) -> list[HeaderFinding]:
+    """Evaluate all security headers (CSP3, HSTS, cookies) on an HttpResponseCapture."""
+    return evaluate_capture(capture, policy=policy).findings

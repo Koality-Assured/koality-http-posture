@@ -1,0 +1,27 @@
+{
+  "url": "https://example.invalid/account",
+  "status": 200,
+  "redirect_chain": [
+    {
+      "url": "http://example.invalid/bounce",
+      "status": 301,
+      "headers": [
+        ["Location", "https://example.invalid/account"],
+        ["Set-Cookie", "__Secure-http=SECRET_PREF_HTTP; Secure; HttpOnly; SameSite=Lax"]
+      ]
+    }
+  ],
+  "headers": [
+    ["Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"],
+    ["Strict-Transport-Security", "max-age=31536000; includeSubDomains"],
+    ["X-Content-Type-Options", "nosniff"],
+    ["X-Frame-Options", "DENY"],
+    ["Referrer-Policy", "strict-origin-when-cross-origin"],
+    ["Permissions-Policy", "camera=(), microphone=(), geolocation=()"],
+    ["Cross-Origin-Opener-Policy", "same-origin"],
+    ["Set-Cookie", "__Host-bad=SECRET_HOST_VAL; HttpOnly; SameSite=Lax; Domain=example.invalid; Path=/app"],
+    ["Set-Cookie", "__Secure-nosec=SECRET_SEC_VAL; HttpOnly; SameSite=Strict"],
+    ["Set-Cookie", "__Host-good=SECRET_GOOD_VAL; SECURE; HTTPONLY; SAMESITE=STRICT; PATH=/"]
+  ],
+  "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}

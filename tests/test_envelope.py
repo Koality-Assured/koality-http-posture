@@ -29,6 +29,12 @@ def test_emitted_envelopes_validate_against_vendored_schema() -> None:
         "duplicate_headers.json",
         "case_variation.json",
         "csp_complex.json",
+        "hsts_short_max_age.json",
+        "hsts_malformed_duplicate.json",
+        "hsts_no_subdomains.json",
+        "hsts_redirect_downgrade.json",
+        "cookies_redirect_and_flags.json",
+        "cookies_prefix_violations.json",
     ):
         capture = load_capture_file(FIXTURES / name)
         envelope = grade_capture(capture, validate=False)
@@ -135,8 +141,14 @@ def test_ext_http_capture_url_strips_userinfo_query_and_fragment() -> None:
 def test_passing_policy_still_emits_top_level_csp_tree() -> None:
     capture = load_capture_file(FIXTURES / "pass_all_headers.json")
     envelope = grade_capture(capture)
-    assert envelope["ext_http_slice"] == "1"
+    assert envelope["ext_http_slice"] == "2"
+    assert envelope["pack"] == {"name": "http-headers-slice2", "version": "0.2.0"}
     assert envelope["findings"] == []
+    assert envelope["ext_http_hsts"]["valid"] is True
+    assert envelope["ext_http_hsts"]["max_age"] == 31536000
+    assert envelope["ext_http_hsts"]["include_subdomains"] is True
+    assert envelope["ext_http_hsts"]["preload_eligibility_checked"] is False
+    assert envelope["ext_http_cookies"] == []
     assert len(envelope["ext_http_csp_policies"]) == 1
     tree = envelope["ext_http_csp_policies"][0]
     assert tree["report_only"] is False
