@@ -359,6 +359,22 @@ def _parse_manifest_dict(raw: Any) -> BundleManifest:
     )
 
 
+def _validate_tls_unicode(data: Any, *, label: str = "TLS evidence") -> None:
+    """Iteratively reject Cc/Cf/Cs/U+2028/U+2029 in all keys and string values."""
+    stack: list[Any] = [data]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, str):
+            reject_forbidden_unicode(current, label)
+        elif isinstance(current, dict):
+            for key, item in current.items():
+                if isinstance(key, str):
+                    reject_forbidden_unicode(key, f"{label} key")
+                stack.append(item)
+        elif isinstance(current, list):
+            stack.extend(current)
+
+
 def parse_tls_evidence_file(path: str | Path) -> dict[str, Any]:
     """Load and strictly validate an optional TLS evidence JSON object (Slice 3 slot)."""
     raw = read_regular_file_bytes(
@@ -375,6 +391,7 @@ def parse_tls_evidence_file(path: str | Path) -> dict[str, Any]:
     data = strict_json_loads(text)
     if not isinstance(data, dict):
         raise InputError("TLS evidence JSON root must be an object")
+    _validate_tls_unicode(data, label="TLS evidence")
     return data
 
 
@@ -485,6 +502,7 @@ def write_evidence_bundle(
     if tls_present:
         if not isinstance(tls_data, dict):
             raise InputError("TLS evidence data must be a JSON object")
+        _validate_tls_unicode(tls_data, label="TLS evidence")
         resolved_tls_schema_version = _require_safe_nonempty_str(
             tls_schema_version or "slice3-pending",
             "tls_schema_version",
@@ -768,6 +786,7 @@ def load_evidence_bundle(bundle_dir: str | Path) -> EvidenceBundle:
         parsed_tls = strict_json_loads(tls_text)
         if not isinstance(parsed_tls, dict):
             raise InputError(f"Bundle '{TLS_FILENAME}' root must be a JSON object")
+        _validate_tls_unicode(parsed_tls, label=f"Bundle '{TLS_FILENAME}'")
         tls_data = parsed_tls
 
     return EvidenceBundle(

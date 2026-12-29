@@ -18,7 +18,11 @@ from http_posture.bundle import (
     parse_tls_evidence_file,
     write_evidence_bundle,
 )
-from http_posture.capture import DEFAULT_TIMEOUT_SECONDS, capture_live
+from http_posture.capture import (
+    DEFAULT_TIMEOUT_SECONDS,
+    MAX_TIMEOUT_SECONDS,
+    capture_live,
+)
 from http_posture.envelope import grade_capture, serialize_envelope
 from http_posture.models import InputError, PostureError, load_capture_file
 from http_posture.policy import load_default_policy, load_policy_file
@@ -181,8 +185,14 @@ def _run_capture(args: argparse.Namespace) -> int:
         raise InputError(
             "Missing required --out <bundle_dir> for evidence bundle output."
         )
-    if not math.isfinite(args.timeout) or args.timeout <= 0:
-        raise InputError("--timeout must be a finite positive number of seconds.")
+    if (
+        not math.isfinite(args.timeout)
+        or args.timeout <= 0
+        or args.timeout > MAX_TIMEOUT_SECONDS
+    ):
+        raise InputError(
+            f"--timeout must be a finite number of seconds between 0 and {MAX_TIMEOUT_SECONDS}."
+        )
 
     forbidden: list[str] = []
     if args.input_path is not None and args.input_path != "-":
@@ -201,7 +211,9 @@ def _run_capture(args: argparse.Namespace) -> int:
         captured = load_capture_file(args.input_path)
         source_mode = "offline-import"
 
-    tls_data = parse_tls_evidence_file(args.tls_path) if args.tls_path else None
+    tls_data = (
+        parse_tls_evidence_file(args.tls_path) if args.tls_path is not None else None
+    )
     write_evidence_bundle(
         captured,
         args.out_dir,

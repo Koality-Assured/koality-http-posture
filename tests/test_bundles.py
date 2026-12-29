@@ -502,6 +502,13 @@ def test_dual_prefix_junction_checks_on_windows(tmp_path: Path) -> None:
         "D:foo",
         "D:",
         "\\foo",
+        "\\\\?\\C:\\Windows\\win.ini",
+        "\\\\.\\C:\\Windows\\win.ini",
+        "//?/C:/Windows/win.ini",
+        "//./C:/Windows/win.ini",
+        "\\\\?\\UNC\\server\\share\\file",
+        "\\\\?",
+        "\\\\.",
         "stream:ads",
         "bundle/",
         "bundle\\",
@@ -525,6 +532,124 @@ def test_dual_prefix_junction_checks_on_windows(tmp_path: Path) -> None:
 def test_validate_safe_host_path_rejects_unsafe_paths(unsafe_path: str) -> None:
     with pytest.raises(InputError):
         validate_safe_host_path(unsafe_path, label="test path", allow_missing=True)
+
+
+def test_extended_length_and_device_paths_blocked_on_grade_out(tmp_path: Path) -> None:
+    bundle_dir = _make_bundle(tmp_path)
+    original_resp = (bundle_dir / RESPONSE_FILENAME).read_bytes()
+    for prefix in ("\\\\?\\", "\\\\.\\"):
+        bad_overwrite = f"{prefix}{bundle_dir / RESPONSE_FILENAME}"
+        bad_inject = f"{prefix}{bundle_dir / 'INJECTED.json'}"
+        assert main(["grade", "--bundle", str(bundle_dir), "--out", bad_overwrite]) == 3
+        assert main(["grade", "--bundle", str(bundle_dir), "--out", bad_inject]) == 3
+    assert (bundle_dir / RESPONSE_FILENAME).read_bytes() == original_resp
+    assert not (bundle_dir / "INJECTED.json").exists()
+
+
+def test_nonexistent_traversal_rejected_even_when_allow_missing(tmp_path: Path) -> None:
+    target = f"{tmp_path}\\a\\b\\..\\..\\no_such\\..\\real_dir\\new_bundle"
+    with pytest.raises(InputError, match="traversal through non-existent directory"):
+        validate_safe_host_path(target, label="bundle output", allow_missing=True)
+
+
+def test_samestat_ancestor_check_blocks_aliased_bundle_dir_write(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    from http_posture import safe_io
+
+    bundle_dir = _make_bundle(tmp_path)
+    # Simulate an OS alias where commonpath(realpath) fails to match (e.g. subst/bind mount).
+    real_commonpath = os.path.commonpath
+
+    def _force_value_error(paths):
+        raise ValueError("paths are on different drives")
+
+    monkeypatch.setattr(safe_io.os.path, "commonpath", _force_value_error)
+    try:
+        with pytest.raises(InputError, match="protected directory"):
+            atomic_write_bytes(
+                bundle_dir / "INJECTED.json",
+                b"{}",
+                label="output file",
+                forbidden_paths=[bundle_dir],
+            )
+    finally:
+        monkeypatch.setattr(safe_io.os.path, "commonpath", real_commonpath)
+    assert not (bundle_dir / "INJECTED.json").exists()
+
+
+def test_tls_evidence_rejects_forbidden_unicode_and_empty_flag(tmp_path: Path) -> None:
+    bundle_dir = tmp_path / "b_empty_tls"
+    assert (
+        main(
+            [
+                "capture",
+                "--input",
+                str(FIXTURES / "pass_all_headers.json"),
+                "--tls",
+                "",
+                "--out",
+                str(bundle_dir),
+            ]
+        )
+        == 3
+    )
+
+    for bad_tls in (
+        {"note": "bidi\u202ehidden"},
+        {"note": "zwsp\u200bhere"},
+        {"note": "\ufeffbom"},
+        {"note": "ls\u2028sep"},
+        {"note": "c1\x85ctrl"},
+        {"bad\u202ekey": "ok"},
+    ):
+        tls_file = tmp_path / "bad_tls.json"
+        tls_file.write_text(json.dumps(bad_tls), encoding="utf-8")
+        assert (
+            main(
+                [
+                    "capture",
+                    "--input",
+                    str(FIXTURES / "pass_all_headers.json"),
+                    "--tls",
+                    str(tls_file),
+                    "--out",
+                    str(tmp_path / "b_bad_tls"),
+                ]
+            )
+            == 3
+        )
+
+    # Also verify load_evidence_bundle rejects forbidden Unicode even with valid checksums.
+    good_tls = tmp_path / "good_tls.json"
+    good_tls.write_text(json.dumps({"ok": True}), encoding="utf-8")
+    b_tamper = tmp_path / "b_tls_unicode"
+    assert (
+        main(
+            [
+                "capture",
+                "--input",
+                str(FIXTURES / "pass_all_headers.json"),
+                "--tls",
+                str(good_tls),
+                "--out",
+                str(b_tamper),
+            ]
+        )
+        == 0
+    )
+    tls_bytes = serialize_bundle_json({"ok": "bad\u202evalue"})
+    (b_tamper / TLS_FILENAME).write_bytes(tls_bytes)
+    manifest_path = b_tamper / MANIFEST_FILENAME
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["files"][TLS_FILENAME] = {
+        "sha256": hashlib.sha256(tls_bytes).hexdigest(),
+        "size": len(tls_bytes),
+    }
+    manifest_path.write_bytes(serialize_bundle_json(manifest))
+    _recompute_checksums(b_tamper)
+    assert main(["grade", "--bundle", str(b_tamper)]) == 3
 
 
 def test_output_collision_checks(tmp_path: Path) -> None:

@@ -207,6 +207,11 @@ def validate_safe_host_path(
         raise InputError(f"Invalid {label}: path must be a non-empty string")
     reject_forbidden_unicode(raw, f"Invalid {label}")
 
+    raw_norm_sep = raw.replace("\\", "/")
+    if raw_norm_sep.startswith(("//?/", "//./")) or raw_norm_sep in ("//?", "//."):
+        raise InputError(
+            f"Unsafe {label}: extended-length or device namespace path not allowed: {raw!r}"
+        )
     if raw.endswith(("/", "\\")):
         raise InputError(
             f"Unsafe {label}: trailing path separator not allowed: {raw!r}"
@@ -292,7 +297,7 @@ def validate_safe_host_path(
     if norm_missing or target_stat is None:
         if not allow_missing:
             raise InputError(f"{label.capitalize()} not found: {raw}")
-    elif raw_hit_missing and ".." in components:
+    if raw_hit_missing and ".." in components:
         raise InputError(
             f"Unsafe {label}: traversal through non-existent directory: {raw!r}"
         )
@@ -415,7 +420,17 @@ def _check_no_collision(
                         f"Refusing to write {label} inside protected directory '{other_str}'"
                     )
             except ValueError:
-                continue
+                pass
+            # Defense-in-depth against path aliasing (e.g. subst, 8.3 short names, bind mounts).
+            for ancestor in target.parents:
+                try:
+                    anc_st = os.lstat(ancestor)
+                except OSError:
+                    continue
+                if os.path.samestat(anc_st, other_st):
+                    raise InputError(
+                        f"Refusing to write {label} inside protected directory '{other_str}'"
+                    )
 
 
 def atomic_write_bytes(
