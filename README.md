@@ -20,17 +20,23 @@
 
 ---
 
-## Status: Slice 0 (Foundation: Header Evaluator + Envelope v0 Emitter)
+## Status: Slice 1 (Foundation + Structural CSP3 Parser)
 
-`koality-http-posture` evaluates captured HTTP response headers offline and emits **findings-only** JSON conforming to the frozen Koality Findings Envelope v0 schema (no letter grades, no numeric scores, no LLM calls, no network access in default mode).
+`koality-http-posture` evaluates captured HTTP response headers offline, parses `Content-Security-Policy` and `Content-Security-Policy-Report-Only` headers structurally per W3C CSP Level 3, and emits **findings-only** JSON conforming to the frozen Koality Findings Envelope v0 schema (no letter grades, no numeric scores, no LLM calls, no network access in default mode).
 
-### Implemented (Slice 0)
+### Implemented (Slices 0–1)
 
 - **Immutable HTTP response capture model** (`url`, `status`, `redirect_chain`, ordered `(name, value)` header pairs preserving duplicates and original casing, optional `body_sha256` and `captured_at`).
 - **Strict RFC 8259 JSON loader** with container nesting pre-scan (`MAX_JSON_DEPTH = 64`), `parse_constant` rejecting `NaN`/`Infinity`/`-Infinity`, duplicate object key rejection, and `RecursionError` handling mapped to exit code `3`.
+- **Structural W3C CSP Level 3 parser & evaluator** (`http_posture.csp`):
+  - Splits comma-separated policy lists (§3.1) and semicolon-separated directives (§2.2.2) with ASCII-only lowercasing; ignores empty segments/directives; detects duplicate directives (**first occurrence wins**).
+  - Classifies source expressions: `'self'`, `'none'`, `'unsafe-inline'`, `'unsafe-eval'`, `'strict-dynamic'`, `'unsafe-hashes'`, `'report-sample'`, `'wasm-unsafe-eval'`, nonces, `sha256`/`sha384`/`sha512` hashes, scheme sources, wildcard `*`, host sources (including `*.` wildcard subdomains, ports, paths, IPv6), unquoted keywords, and malformed expressions.
+  - Emits the full structured directive tree in top-level `ext_http_csp_policies` (even for passing policies) and in `ext_http_csp_tree` on CSP findings.
+  - Evaluates `script-src`/`default-src` (plus `script-src-elem`/`script-src-attr`), `'unsafe-inline'` override semantics (`'strict-dynamic'`, valid nonce, or valid hash), `'unsafe-eval'`, wildcards (`*`, `*.`), dangerous schemes (`data:`, `blob:`, `http:`, `filesystem:`), `object-src` missing/not `'none'`, `base-uri` unset, `frame-ancestors` unset, duplicate directives, unquoted/malformed sources, and deprecated `report-uri` vs. `report-to`.
+  - Supports `Content-Security-Policy-Report-Only` cleanly (`ext_http_report_only: true`, severity `info`, without suppressing missing enforcing CSP).
 - **Standard header evaluator** (case-insensitive matching, duplicate detection, basic value/syntax checks):
-  - `Content-Security-Policy` (**presence check only** in Slice 0; structural CSP3 parsing is Slice 1).
-  - `Strict-Transport-Security` (**presence check only** on HTTPS in Slice 0; directive checks are Slice 2).
+  - `Content-Security-Policy` & `Content-Security-Policy-Report-Only` (structural CSP3 parsing in Slice 1).
+  - `Strict-Transport-Security` (**presence check only** on HTTPS in Slices 0–1; directive checks are Slice 2).
   - `X-Content-Type-Options` (`nosniff`, duplicate & invalid detection).
   - `X-Frame-Options` (`DENY` / `SAMEORIGIN`, duplicate & obsolete `ALLOW-FROM` detection).
   - `Referrer-Policy` (W3C token validation, weak effective token observation, duplicate note).
@@ -41,22 +47,36 @@
   - Emits `location.path`, `location.endpoint`, and additive `ext_http_*` fields only — no scores or letter grades.
 - **`koality-http-posture` CLI** with offline replay default and read-only stdlib `urllib` live capture strictly gated behind explicit `--allow-live`.
 
-### Not Yet Implemented (Planned Slices 1–5)
+### Not Yet Implemented (Planned Slices 2–5)
 
 | Slice | Status | Scope |
 | ----- | ------ | ----- |
 | **Slice 0** | **Implemented** | Foundation: capture model, header presence/basic-semantics evaluator, envelope v0 emitter, CLI |
-| Slice 1 | Planned | Structural CSP Level 3 parser (`parse_csp`, directive tree, `strict-dynamic`/nonce/hash/wildcard analysis) |
+| **Slice 1** | **Implemented** | Structural CSP Level 3 parser (`parse_csp`, directive tree, `strict-dynamic`/nonce/hash/wildcard analysis) |
 | Slice 2 | Planned | HSTS directive evaluation (`max-age`, `includeSubDomains`, `preload` caveats, redirect-to-HTTP) and `Set-Cookie` flag checks |
 | Slice 3 | Planned | TLS policy checker (certificate chain, expiry, SAN, protocols, cipher suites vs. versioned Mozilla v5.7 / NIST SP 800-52r2 policy pack) |
 | Slice 4 | Planned | Versioned record/replay evidence bundles (`capture` → checksummed bundle → offline-only `grade`) |
 | Slice 5 | Planned | Pinned GHCR container image, versioned policy-pack releases, tagged `v0.1.0` |
 
+## Why Structural CSP3 Parsing Matters (Substring-Matching Counterexamples)
+
+Naive header checkers grep for substrings like `'unsafe-inline'`, `script-src`, or `default-src`. That produces both false positives and false negatives:
+
+| Policy snippet | Naive substring matcher | Structural CSP3 parser (`koality-http-posture`) |
+| -------------- | ----------------------- | ------------------------------------------------- |
+| `script-src 'nonce-rAnd0m' 'strict-dynamic' 'unsafe-inline'` | Flags `'unsafe-inline'` as high risk | Classifies as `http-csp-script-src-unsafe-inline-ignored` (`info`): CSP3 §6.7.2.3 ignores `'unsafe-inline'` when `'strict-dynamic'`, a valid nonce, or a valid hash is present |
+| `script-src 'unsafe-inline' 'nonce-!!!'` | Sees `nonce-` and downgrades risk | Rejects `'nonce-!!!'` as `malformed-nonce`; keeps `http-csp-script-src-unsafe-inline` (`high`) because an invalid nonce does not override `'unsafe-inline'` |
+| `script-src 'self'; script-src 'unsafe-inline'` | Flags `'unsafe-inline'` as active | Per CSP3 §2.2.2, first directive wins; emits `http-csp-duplicate-directive` (`low`) and does **not** treat the ignored duplicate as active |
+| `default-src 'unsafe-inline'; script-src 'self'` | Flags script execution as `'unsafe-inline'` | Resolves `script-src` explicitly instead of falling back to `default-src`; no false script finding |
+| `img-src self https://img.example.invalid` | Sees `self` and assumes same-origin allowlist | Flags `self` as `invalid` (`unquoted-keyword`) because CSP keywords require single quotes |
+| `default-src 'self'` (alone) | Reports "CSP present — pass" | Flags `object-src` fallback not `'none'`, plus missing `base-uri` and `frame-ancestors` (neither falls back to `default-src`) |
+
 ## Honest Limitations
 
 - **Observations, not vulnerability claims:** A missing or weak header is a configuration posture observation, not proof of an exploitable vulnerability. Headers are one defense-in-depth layer.
 - **No letter grades or scores:** By design, v1 emits findings only; scoring philosophy belongs in versioned policy packs rather than hardcoded engine ratings.
-- **Slice 0 CSP & HSTS scope:** In Slice 0, `Content-Security-Policy` and `Strict-Transport-Security` are checked for **presence only** (plus empty/whitespace values and duplicate HSTS headers). Weak policies such as `script-src 'unsafe-inline'` or `max-age=0` are not flagged until Slices 1 and 2.
+- **HSTS scope in Slices 0–1:** `Strict-Transport-Security` is checked for **presence only** (plus empty/whitespace values and duplicate headers). Weak values such as `max-age=0` or missing `includeSubDomains` are not flagged until Slice 2.
+- **CSP3 delimiter boundaries:** Per W3C CSP3 §3.1 and §2.2.2, literal `,` always separates policies and literal `;` always separates directives; percent-encoded `%2C` and `%3B` inside host paths or `report-uri` values are preserved intact.
 - **Live capture variance:** `--live --allow-live` performs a single read-only capture for convenience; CDN routing, caching, and A/B headers mean live responses may vary between runs. Offline capture replay (`--input`) is the reproducible default.
 
 ## Install
@@ -67,6 +87,14 @@ Requires Python 3.11+.
 git clone https://github.com/Koality-Assured/koality-http-posture.git
 cd koality-http-posture
 python -m pip install -e ".[dev]"
+```
+
+## One-Command Demo
+
+Run the offline structural CSP3 grader on the bundled multi-policy fixture (exits `1` because findings are emitted):
+
+```bash
+koality-http-posture grade --input tests/fixtures/csp_complex.json
 ```
 
 ## CLI Usage

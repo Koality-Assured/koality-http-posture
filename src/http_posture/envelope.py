@@ -30,7 +30,7 @@ from http_posture.headers import (
     EVALUATED_HEADERS,
     HeaderFinding,
     duplicate_header_names,
-    evaluate_headers,
+    evaluate_headers_and_csp,
 )
 from http_posture.models import (
     HttpResponseCapture,
@@ -110,12 +110,16 @@ def compute_evidence_hash(finding: HeaderFinding) -> str:
 
     Header names are lowercased per RFC 9110 §5.1 so header-name casing differences do not
     churn `evidence_hash` or `finding_id`, while original casing is preserved in
-    `ext_http_observed_headers`.
+    `ext_http_observed_headers`. Structural CSP3 findings include `evidence_context`
+    (policy index, report-only flag, directive, sorted tokens) to avoid collisions across
+    multi-policy headers or duplicate directives.
     """
-    payload = {
+    payload: dict[str, Any] = {
         "header": finding.header,
         "observed": [[name.lower(), value] for name, value in finding.observed_headers],
     }
+    if finding.evidence_context is not None:
+        payload["context"] = finding.evidence_context
     return sha256_hex(canonical_json(payload))
 
 
@@ -252,7 +256,7 @@ def _to_envelope_finding(
     if scan_time is not None:
         timestamps["scan_time"] = scan_time
 
-    return {
+    finding: dict[str, Any] = {
         "confidence": item.confidence,
         "envelope_version": ENVELOPE_VERSION,
         "evidence_hash": evidence_hash,
@@ -276,6 +280,11 @@ def _to_envelope_finding(
         "severity": item.severity,
         "timestamps": timestamps,
     }
+    if item.csp_tree is not None:
+        finding["ext_http_csp_tree"] = item.csp_tree
+    if item.report_only is not None:
+        finding["ext_http_report_only"] = item.report_only
+    return finding
 
 
 def grade_capture(
@@ -293,7 +302,7 @@ def grade_capture(
     path, endpoint = endpoint_location(capture.url)
     location = {"endpoint": endpoint, "path": path}
 
-    raw_findings = evaluate_headers(capture)
+    raw_findings, csp_policies = evaluate_headers_and_csp(capture)
     envelope_findings = [
         _to_envelope_finding(
             item,
@@ -331,8 +340,9 @@ def grade_capture(
             "url": endpoint,
         },
         "ext_http_checks_evaluated": list(EVALUATED_HEADERS),
+        "ext_http_csp_policies": csp_policies,
         "ext_http_mode": capture.mode,
-        "ext_http_slice": "0",
+        "ext_http_slice": "1",
         "findings": sorted_findings,
         "pack": {
             "name": PACK_NAME,

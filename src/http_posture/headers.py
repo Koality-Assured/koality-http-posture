@@ -1,7 +1,8 @@
-"""Slice 0 HTTP security header presence, value, and basic-semantics evaluator.
+"""HTTP security header evaluator with structural W3C CSP3 parsing (Slice 1).
 
 Scope boundary:
-- Content-Security-Policy: presence check only (structural CSP3 parsing is Slice 1).
+- Content-Security-Policy & Content-Security-Policy-Report-Only: structural CSP3
+  parsing and directive evaluation (Slice 1).
 - Strict-Transport-Security: presence check only (directive evaluation is Slice 2).
 - X-Content-Type-Options, X-Frame-Options, Referrer-Policy, Permissions-Policy,
   Cross-Origin-Opener-Policy: presence, duplicate, and basic value/syntax semantics.
@@ -13,12 +14,20 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlsplit
 
+from http_posture.csp import (
+    CSP3_REFS,
+    ParsedCspPolicy,
+    evaluate_csp_policy,
+    parse_csp_headers,
+)
 from http_posture.models import HeaderPair, HttpResponseCapture
 
 EVALUATED_HEADERS: tuple[str, ...] = (
     "content-security-policy",
+    "content-security-policy-report-only",
     "cross-origin-opener-policy",
     "permissions-policy",
     "referrer-policy",
@@ -71,7 +80,7 @@ _PP_KEY_RE = re.compile(r"^[a-z*][a-z0-9_.*-]*$")
 
 @dataclass(frozen=True)
 class HeaderFinding:
-    """Single deterministic header observation emitted by the Slice 0 evaluator."""
+    """Single deterministic header or CSP3 observation emitted by the evaluator."""
 
     rule_id: str
     severity: str
@@ -81,6 +90,9 @@ class HeaderFinding:
     observed_headers: tuple[HeaderPair, ...]
     check_scope: str
     reference: str
+    csp_tree: dict[str, Any] | None = None
+    report_only: bool | None = None
+    evidence_context: dict[str, Any] | None = None
 
 
 def group_headers_ci(headers: tuple[HeaderPair, ...]) -> dict[str, list[HeaderPair]]:
@@ -185,44 +197,119 @@ def _is_valid_permissions_policy_value(raw: str) -> bool:
     return True
 
 
-def _eval_csp(observed: list[HeaderPair]) -> list[HeaderFinding]:
+def _spec_to_finding(spec: dict[str, Any]) -> HeaderFinding:
+    return HeaderFinding(
+        rule_id=spec["rule_id"],
+        severity=spec["severity"],
+        confidence=spec["confidence"],
+        header=spec["header"],
+        message=spec["message"],
+        observed_headers=spec["observed_headers"],
+        check_scope=spec["check_scope"],
+        reference=spec["reference"],
+        csp_tree=spec["csp_tree"],
+        report_only=spec["report_only"],
+        evidence_context=spec["evidence_context"],
+    )
+
+
+def _eval_csp(
+    observed: list[HeaderPair],
+    report_only_observed: list[HeaderPair],
+) -> tuple[list[HeaderFinding], list[dict[str, Any]]]:
     header = "content-security-policy"
+    ro_header = "content-security-policy-report-only"
     ref = _SPEC_REFS[header]
+    findings: list[HeaderFinding] = []
+
     if not observed:
-        return [
+        findings.append(
             HeaderFinding(
                 rule_id="http-header-csp-missing",
                 severity="medium",
                 confidence="high",
                 header=header,
-                message=(
-                    "Observation: Content-Security-Policy header is absent. "
-                    "Slice 0 performs presence checking only; structural CSP3 directive parsing is planned for Slice 1."
-                ),
+                message="Observation: Content-Security-Policy header is absent.",
                 observed_headers=(),
                 check_scope="presence",
                 reference=ref,
             )
-        ]
+        )
 
-    # Multiple non-empty CSP headers are valid in CSP3 (each policy is enforced independently).
-    if any(not value.strip() for _, value in observed):
-        return [
+    non_empty_enforcing: list[HeaderPair] = []
+    empty_enforcing: list[HeaderPair] = []
+    for pair in observed:
+        if not pair[1].strip():
+            empty_enforcing.append(pair)
+        else:
+            non_empty_enforcing.append(pair)
+
+    non_empty_ro: list[HeaderPair] = []
+    empty_ro: list[HeaderPair] = []
+    for pair in report_only_observed:
+        if not pair[1].strip():
+            empty_ro.append(pair)
+        else:
+            non_empty_ro.append(pair)
+
+    enforcing_policies, ro_policies = parse_csp_headers(
+        non_empty_enforcing, non_empty_ro
+    )
+
+    def _headers_without_directives(
+        candidates: list[HeaderPair],
+        parsed: list[ParsedCspPolicy],
+    ) -> list[HeaderPair]:
+        parsed_sources = {policy.source_header for policy in parsed}
+        return [pair for pair in candidates if pair not in parsed_sources]
+
+    bad_enforcing = empty_enforcing + _headers_without_directives(
+        non_empty_enforcing, enforcing_policies
+    )
+    if bad_enforcing:
+        findings.append(
             HeaderFinding(
                 rule_id="http-header-csp-malformed",
                 severity="medium",
                 confidence="high",
                 header=header,
                 message=(
-                    "Observation: Content-Security-Policy header is present with an empty or whitespace-only value. "
-                    "Slice 0 performs presence checking only; structural CSP3 directive parsing is planned for Slice 1."
+                    "Observation: Content-Security-Policy header is empty or contains "
+                    "no parseable directives."
                 ),
-                observed_headers=tuple(observed),
-                check_scope="presence",
-                reference=ref,
+                observed_headers=tuple(bad_enforcing),
+                check_scope="csp3-structural",
+                reference=CSP3_REFS["parse_policy"],
+                report_only=False,
             )
-        ]
-    return []
+        )
+
+    bad_ro = empty_ro + _headers_without_directives(non_empty_ro, ro_policies)
+    if bad_ro:
+        findings.append(
+            HeaderFinding(
+                rule_id="http-header-csp-malformed",
+                severity="info",
+                confidence="high",
+                header=ro_header,
+                message=(
+                    "Observation (report-only, non-enforcing): "
+                    "Content-Security-Policy-Report-Only header is empty or contains "
+                    "no parseable directives."
+                ),
+                observed_headers=tuple(bad_ro),
+                check_scope="csp3-structural",
+                reference=CSP3_REFS["parse_policy"],
+                report_only=True,
+            )
+        )
+
+    all_policies = enforcing_policies + ro_policies
+    for policy in all_policies:
+        for spec in evaluate_csp_policy(policy):
+            findings.append(_spec_to_finding(spec))
+
+    return findings, [policy.to_tree() for policy in all_policies]
 
 
 def _eval_hsts(observed: list[HeaderPair], scheme: str) -> list[HeaderFinding]:
@@ -692,16 +779,28 @@ def _eval_coop(observed: list[HeaderPair]) -> list[HeaderFinding]:
     return findings
 
 
-def evaluate_headers(capture: HttpResponseCapture) -> list[HeaderFinding]:
-    """Evaluate all Slice 0 security headers on an HttpResponseCapture."""
+def evaluate_headers_and_csp(
+    capture: HttpResponseCapture,
+) -> tuple[list[HeaderFinding], list[dict[str, Any]]]:
+    """Evaluate all Slice 1 security headers and return `(findings, csp_policies)`."""
     grouped = group_headers_ci(capture.headers)
     scheme = urlsplit(capture.url).scheme.lower()
     findings: list[HeaderFinding] = []
-    findings.extend(_eval_csp(grouped.get("content-security-policy", [])))
+    csp_findings, csp_policies = _eval_csp(
+        grouped.get("content-security-policy", []),
+        grouped.get("content-security-policy-report-only", []),
+    )
+    findings.extend(csp_findings)
     findings.extend(_eval_coop(grouped.get("cross-origin-opener-policy", [])))
     findings.extend(_eval_permissions_policy(grouped.get("permissions-policy", [])))
     findings.extend(_eval_referrer_policy(grouped.get("referrer-policy", [])))
     findings.extend(_eval_hsts(grouped.get("strict-transport-security", []), scheme))
     findings.extend(_eval_xcto(grouped.get("x-content-type-options", [])))
     findings.extend(_eval_xfo(grouped.get("x-frame-options", [])))
+    return findings, csp_policies
+
+
+def evaluate_headers(capture: HttpResponseCapture) -> list[HeaderFinding]:
+    """Evaluate all security headers (including structural CSP3) on an HttpResponseCapture."""
+    findings, _ = evaluate_headers_and_csp(capture)
     return findings
