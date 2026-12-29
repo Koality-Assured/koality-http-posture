@@ -18,165 +18,62 @@
     "cross-origin-opener-policy",
     "permissions-policy",
     "referrer-policy",
+    "set-cookie",
     "strict-transport-security",
     "x-content-type-options",
     "x-frame-options"
   ],
+  "ext_http_cookies": [],
   "ext_http_csp_policies": [],
+  "ext_http_hsts": {
+    "directives": [],
+    "duplicate_directives": [],
+    "duplicate_headers": false,
+    "header_count": 0,
+    "include_subdomains": false,
+    "max_age": null,
+    "max_age_exceeds_safe_int": false,
+    "max_age_raw": null,
+    "preload": false,
+    "preload_eligibility_checked": false,
+    "redirect_downgrades": [],
+    "scheme": "https",
+    "valid": false
+  },
   "ext_http_mode": "offline-replay",
-  "ext_http_slice": "1",
+  "ext_http_slice": "2",
   "findings": [
     {
       "confidence": "high",
       "envelope_version": "0",
-      "evidence_hash": "42850f7a94de98cfd147dee9db0a9eed1df76221df232c4179158c87145b7c56",
-      "ext_http_check_scope": "presence+semantics",
-      "ext_http_header": "permissions-policy",
-      "ext_http_observed_headers": [],
-      "ext_http_reference": "https://www.w3.org/TR/permissions-policy-1/",
-      "finding_id": "13c452e7a822e37939272b9e3266ccbebe345cab808aceecf3e4509aa97504d3",
-      "location": {
-        "endpoint": "https://example.invalid/",
-        "path": "/"
-      },
-      "message": "Observation: Permissions-Policy header is absent.",
-      "rule_id": "http-header-permissions-policy-missing",
-      "rule_version": "0.1.0",
-      "scanner": {
-        "dialect_version": "0",
-        "name": "koality-http-posture",
-        "output_dialect": "http-posture-envelope",
-        "version": "0.1.0"
-      },
-      "severity": "low",
-      "timestamps": {
-        "ingested_at": "1970-01-01T00:00:00Z"
-      }
-    },
-    {
-      "confidence": "high",
-      "envelope_version": "0",
       "evidence_hash": "00dcdc552bcbb497d0015709ba35a0a3f61a56da4f56d13e08ccf574730b1ea3",
-      "ext_http_check_scope": "presence",
+      "ext_http_check_scope": "presence+directives",
       "ext_http_header": "strict-transport-security",
+      "ext_http_hsts": {
+        "directives": [],
+        "duplicate_directives": [],
+        "duplicate_headers": false,
+        "header_count": 0,
+        "include_subdomains": false,
+        "max_age": null,
+        "max_age_exceeds_safe_int": false,
+        "max_age_raw": null,
+        "preload": false,
+        "preload_eligibility_checked": false,
+        "redirect_downgrades": [],
+        "scheme": "https",
+        "valid": false
+      },
       "ext_http_observed_headers": [],
       "ext_http_reference": "https://www.rfc-editor.org/rfc/rfc6797",
-      "finding_id": "225cb66b228c7cade2336f2424c10a2d1b62c4c7bfb0972d70387033a25d1028",
+      "finding_id": "4507cb2e396d8889885adc7159a6ec4b1079ed5dca47962fa3c877df28b80b58",
       "location": {
         "endpoint": "https://example.invalid/",
         "path": "/"
       },
-      "message": "Observation: Strict-Transport-Security header is absent on an HTTPS response. Slice 0 checks presence only; directive evaluation (max-age, includeSubDomains, preload) is planned for Slice 2.",
+      "message": "Observation: Strict-Transport-Security header is absent on an HTTPS response.",
       "rule_id": "http-header-hsts-missing",
-      "rule_version": "0.1.0",
-      "scanner": {
-        "dialect_version": "0",
-        "name": "koality-http-posture",
-        "output_dialect": "http-posture-envelope",
-        "version": "0.1.0"
-      },
-      "severity": "medium",
-      "timestamps": {
-        "ingested_at": "1970-01-01T00:00:00Z"
-      }
-    },
-    {
-      "confidence": "high",
-      "envelope_version": "0",
-      "evidence_hash": "77b89c4ecc4c189fb0ed66a7bfe173f4ea96e2c85c098a3ce360d32c3ae1c14d",
-      "ext_http_check_scope": "presence",
-      "ext_http_header": "content-security-policy",
-      "ext_http_observed_headers": [],
-      "ext_http_reference": "https://www.w3.org/TR/CSP3/",
-      "finding_id": "3ef17ec5fb1a5b53872249dcfdabb435e967877c9a5137d4b4827c46321ffc93",
-      "location": {
-        "endpoint": "https://example.invalid/",
-        "path": "/"
-      },
-      "message": "Observation: Content-Security-Policy header is absent.",
-      "rule_id": "http-header-csp-missing",
-      "rule_version": "0.1.0",
-      "scanner": {
-        "dialect_version": "0",
-        "name": "koality-http-posture",
-        "output_dialect": "http-posture-envelope",
-        "version": "0.1.0"
-      },
-      "severity": "medium",
-      "timestamps": {
-        "ingested_at": "1970-01-01T00:00:00Z"
-      }
-    },
-    {
-      "confidence": "high",
-      "envelope_version": "0",
-      "evidence_hash": "d55ad60ff706c650b5cbb93993ae310ebacd471a196fe4018c0bef3c0f3de7fd",
-      "ext_http_check_scope": "presence+semantics",
-      "ext_http_header": "x-content-type-options",
-      "ext_http_observed_headers": [],
-      "ext_http_reference": "https://fetch.spec.whatwg.org/#x-content-type-options-header",
-      "finding_id": "4372fb4312c75b92e0666580eab929fce60476af6aa34c016a92b96613d38c2f",
-      "location": {
-        "endpoint": "https://example.invalid/",
-        "path": "/"
-      },
-      "message": "Observation: X-Content-Type-Options header is absent (expected 'nosniff').",
-      "rule_id": "http-header-xcto-missing",
-      "rule_version": "0.1.0",
-      "scanner": {
-        "dialect_version": "0",
-        "name": "koality-http-posture",
-        "output_dialect": "http-posture-envelope",
-        "version": "0.1.0"
-      },
-      "severity": "medium",
-      "timestamps": {
-        "ingested_at": "1970-01-01T00:00:00Z"
-      }
-    },
-    {
-      "confidence": "high",
-      "envelope_version": "0",
-      "evidence_hash": "7a1f065817d897253ff1d9c016a22dad5e403506ce962a2513d00fea59b3897c",
-      "ext_http_check_scope": "presence+semantics",
-      "ext_http_header": "x-frame-options",
-      "ext_http_observed_headers": [],
-      "ext_http_reference": "https://www.rfc-editor.org/rfc/rfc7034",
-      "finding_id": "4654d729b3d0ac86169272aba1c4b5bcd2d84f2a5b6c2c788a1aef25c72ca66b",
-      "location": {
-        "endpoint": "https://example.invalid/",
-        "path": "/"
-      },
-      "message": "Observation: X-Frame-Options header is absent (expected 'DENY' or 'SAMEORIGIN').",
-      "rule_id": "http-header-xfo-missing",
-      "rule_version": "0.1.0",
-      "scanner": {
-        "dialect_version": "0",
-        "name": "koality-http-posture",
-        "output_dialect": "http-posture-envelope",
-        "version": "0.1.0"
-      },
-      "severity": "medium",
-      "timestamps": {
-        "ingested_at": "1970-01-01T00:00:00Z"
-      }
-    },
-    {
-      "confidence": "high",
-      "envelope_version": "0",
-      "evidence_hash": "e372ca50e2639eb797549648c7d3eb2032d8a940d168b3c7330aeb841ec41642",
-      "ext_http_check_scope": "presence+semantics",
-      "ext_http_header": "referrer-policy",
-      "ext_http_observed_headers": [],
-      "ext_http_reference": "https://www.w3.org/TR/referrer-policy/",
-      "finding_id": "7cb60d287e7cf762d47b26ead9070e623afb5683df1b71c0509c2b3a7813896c",
-      "location": {
-        "endpoint": "https://example.invalid/",
-        "path": "/"
-      },
-      "message": "Observation: Referrer-Policy header is absent.",
-      "rule_id": "http-header-referrer-policy-missing",
-      "rule_version": "0.1.0",
+      "rule_version": "0.2.0",
       "scanner": {
         "dialect_version": "0",
         "name": "koality-http-posture",
@@ -196,14 +93,14 @@
       "ext_http_header": "cross-origin-opener-policy",
       "ext_http_observed_headers": [],
       "ext_http_reference": "https://html.spec.whatwg.org/multipage/browsers.html#cross-origin-opener-policy",
-      "finding_id": "b3498ebae3d56ec463888f4f291aa633b38b4b90def364dc8bda4160406cd460",
+      "finding_id": "5c701627922670d436522f5080d468e733044901d433df023e73ba2842517121",
       "location": {
         "endpoint": "https://example.invalid/",
         "path": "/"
       },
       "message": "Observation: Cross-Origin-Opener-Policy header is absent.",
       "rule_id": "http-header-coop-missing",
-      "rule_version": "0.1.0",
+      "rule_version": "0.2.0",
       "scanner": {
         "dialect_version": "0",
         "name": "koality-http-posture",
@@ -214,10 +111,145 @@
       "timestamps": {
         "ingested_at": "1970-01-01T00:00:00Z"
       }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "7a1f065817d897253ff1d9c016a22dad5e403506ce962a2513d00fea59b3897c",
+      "ext_http_check_scope": "presence+semantics",
+      "ext_http_header": "x-frame-options",
+      "ext_http_observed_headers": [],
+      "ext_http_reference": "https://www.rfc-editor.org/rfc/rfc7034",
+      "finding_id": "67c9fe3e004e15263d2615c7a6c21630d539445d0b5d5a72f1dd2fd3a5294cc9",
+      "location": {
+        "endpoint": "https://example.invalid/",
+        "path": "/"
+      },
+      "message": "Observation: X-Frame-Options header is absent (expected 'DENY' or 'SAMEORIGIN').",
+      "rule_id": "http-header-xfo-missing",
+      "rule_version": "0.2.0",
+      "scanner": {
+        "dialect_version": "0",
+        "name": "koality-http-posture",
+        "output_dialect": "http-posture-envelope",
+        "version": "0.1.0"
+      },
+      "severity": "medium",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "42850f7a94de98cfd147dee9db0a9eed1df76221df232c4179158c87145b7c56",
+      "ext_http_check_scope": "presence+semantics",
+      "ext_http_header": "permissions-policy",
+      "ext_http_observed_headers": [],
+      "ext_http_reference": "https://www.w3.org/TR/permissions-policy-1/",
+      "finding_id": "68119ea1f08c3e304376deeeb468f456ae630deb1948225331d749974fef5240",
+      "location": {
+        "endpoint": "https://example.invalid/",
+        "path": "/"
+      },
+      "message": "Observation: Permissions-Policy header is absent.",
+      "rule_id": "http-header-permissions-policy-missing",
+      "rule_version": "0.2.0",
+      "scanner": {
+        "dialect_version": "0",
+        "name": "koality-http-posture",
+        "output_dialect": "http-posture-envelope",
+        "version": "0.1.0"
+      },
+      "severity": "low",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "e372ca50e2639eb797549648c7d3eb2032d8a940d168b3c7330aeb841ec41642",
+      "ext_http_check_scope": "presence+semantics",
+      "ext_http_header": "referrer-policy",
+      "ext_http_observed_headers": [],
+      "ext_http_reference": "https://www.w3.org/TR/referrer-policy/",
+      "finding_id": "8b1387bbbf0f372cd66035268e46df0495ed067d95a40ec76ac9d4fb60c39ff2",
+      "location": {
+        "endpoint": "https://example.invalid/",
+        "path": "/"
+      },
+      "message": "Observation: Referrer-Policy header is absent.",
+      "rule_id": "http-header-referrer-policy-missing",
+      "rule_version": "0.2.0",
+      "scanner": {
+        "dialect_version": "0",
+        "name": "koality-http-posture",
+        "output_dialect": "http-posture-envelope",
+        "version": "0.1.0"
+      },
+      "severity": "medium",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "d55ad60ff706c650b5cbb93993ae310ebacd471a196fe4018c0bef3c0f3de7fd",
+      "ext_http_check_scope": "presence+semantics",
+      "ext_http_header": "x-content-type-options",
+      "ext_http_observed_headers": [],
+      "ext_http_reference": "https://fetch.spec.whatwg.org/#x-content-type-options-header",
+      "finding_id": "de65806198ee37cf10379a40f9ef844a53bb0cc42a2355c8bfeb30fb396b7745",
+      "location": {
+        "endpoint": "https://example.invalid/",
+        "path": "/"
+      },
+      "message": "Observation: X-Content-Type-Options header is absent (expected 'nosniff').",
+      "rule_id": "http-header-xcto-missing",
+      "rule_version": "0.2.0",
+      "scanner": {
+        "dialect_version": "0",
+        "name": "koality-http-posture",
+        "output_dialect": "http-posture-envelope",
+        "version": "0.1.0"
+      },
+      "severity": "medium",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
+    },
+    {
+      "confidence": "high",
+      "envelope_version": "0",
+      "evidence_hash": "77b89c4ecc4c189fb0ed66a7bfe173f4ea96e2c85c098a3ce360d32c3ae1c14d",
+      "ext_http_check_scope": "presence",
+      "ext_http_header": "content-security-policy",
+      "ext_http_observed_headers": [],
+      "ext_http_reference": "https://www.w3.org/TR/CSP3/",
+      "finding_id": "fd28f601a3d2ffa809697fa08c4d0eccc39b443df4691082cca7fd67f6aff6ee",
+      "location": {
+        "endpoint": "https://example.invalid/",
+        "path": "/"
+      },
+      "message": "Observation: Content-Security-Policy header is absent.",
+      "rule_id": "http-header-csp-missing",
+      "rule_version": "0.2.0",
+      "scanner": {
+        "dialect_version": "0",
+        "name": "koality-http-posture",
+        "output_dialect": "http-posture-envelope",
+        "version": "0.1.0"
+      },
+      "severity": "medium",
+      "timestamps": {
+        "ingested_at": "1970-01-01T00:00:00Z"
+      }
     }
   ],
   "pack": {
-    "name": "http-headers-slice1",
-    "version": "0.1.0"
+    "name": "http-headers-slice2",
+    "version": "0.2.0"
   }
 }

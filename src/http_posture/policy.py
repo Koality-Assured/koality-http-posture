@@ -1,0 +1,226 @@
+"""Versioned policy pack models and strict loader (Slice 2)."""
+
+from __future__ import annotations
+
+import importlib.resources
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from http_posture.models import InputError, strict_json_loads
+
+DEFAULT_POLICY_FILENAME = "http-headers-slice2.json"
+
+_ALLOWED_ROOT_KEYS = frozenset({"name", "version", "hsts", "cookies"})
+_ALLOWED_HSTS_KEYS = frozenset(
+    {"min_max_age_seconds", "require_include_subdomains", "note_preload"}
+)
+_ALLOWED_COOKIE_KEYS = frozenset(
+    {
+        "require_secure",
+        "require_httponly",
+        "require_samesite",
+        "allowed_samesite",
+        "enforce_prefixes",
+    }
+)
+_SEMVER_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?\Z")
+_VALID_SAMESITE_CANONICAL: dict[str, str] = {
+    "strict": "Strict",
+    "lax": "Lax",
+    "none": "None",
+}
+
+
+@dataclass(frozen=True)
+class HstsPolicy:
+    """Policy thresholds for RFC 6797 Strict-Transport-Security evaluation."""
+
+    min_max_age_seconds: int = 31536000
+    require_include_subdomains: bool = True
+    note_preload: bool = True
+
+
+@dataclass(frozen=True)
+class CookiePolicy:
+    """Policy requirements for Set-Cookie flag and prefix evaluation."""
+
+    require_secure: bool = True
+    require_httponly: bool = True
+    require_samesite: bool = True
+    allowed_samesite: frozenset[str] = frozenset({"strict", "lax", "none"})
+    enforce_prefixes: bool = True
+
+
+@dataclass(frozen=True)
+class PolicyPack:
+    """Versioned posture evaluation policy pack."""
+
+    name: str
+    version: str
+    hsts: HstsPolicy
+    cookies: CookiePolicy
+
+
+def _require_bool(obj: dict[str, Any], key: str, section: str) -> bool:
+    val = obj[key]
+    if not isinstance(val, bool):
+        raise InputError(f"Policy field '{section}.{key}' must be a boolean")
+    return val
+
+
+def _require_non_neg_int(obj: dict[str, Any], key: str, section: str) -> int:
+    val = obj[key]
+    if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+        raise InputError(
+            f"Policy field '{section}.{key}' must be a non-negative integer"
+        )
+    return val
+
+
+def _ascii_lower(text: str) -> str:
+    return text.translate(
+        str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+    )
+
+
+def parse_policy_dict(raw: Any) -> PolicyPack:
+    """Strictly validate a decoded policy pack JSON object."""
+    if not isinstance(raw, dict):
+        raise InputError("Policy pack JSON root must be an object")
+    unknown_root = set(raw.keys()) - _ALLOWED_ROOT_KEYS
+    if unknown_root:
+        raise InputError(
+            f"Policy pack contains unexpected field(s): {sorted(unknown_root)}"
+        )
+    for req in _ALLOWED_ROOT_KEYS:
+        if req not in raw:
+            raise InputError(f"Policy pack is missing required field '{req}'")
+
+    name = raw["name"]
+    if (
+        not isinstance(name, str)
+        or not name
+        or name != name.strip()
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name)
+    ):
+        raise InputError("Policy field 'name' must be a non-empty string")
+
+    version = raw["version"]
+    if not isinstance(version, str) or not _SEMVER_RE.fullmatch(version):
+        raise InputError(
+            f"Policy field 'version' must be a valid semver string, got {version!r}"
+        )
+
+    hsts_raw = raw["hsts"]
+    if not isinstance(hsts_raw, dict):
+        raise InputError("Policy field 'hsts' must be a JSON object")
+    unknown_hsts = set(hsts_raw.keys()) - _ALLOWED_HSTS_KEYS
+    if unknown_hsts:
+        raise InputError(
+            f"Policy 'hsts' contains unexpected field(s): {sorted(unknown_hsts)}"
+        )
+    for req in _ALLOWED_HSTS_KEYS:
+        if req not in hsts_raw:
+            raise InputError(f"Policy 'hsts' is missing required field '{req}'")
+    hsts_policy = HstsPolicy(
+        min_max_age_seconds=_require_non_neg_int(
+            hsts_raw, "min_max_age_seconds", "hsts"
+        ),
+        require_include_subdomains=_require_bool(
+            hsts_raw, "require_include_subdomains", "hsts"
+        ),
+        note_preload=_require_bool(hsts_raw, "note_preload", "hsts"),
+    )
+
+    cookies_raw = raw["cookies"]
+    if not isinstance(cookies_raw, dict):
+        raise InputError("Policy field 'cookies' must be a JSON object")
+    unknown_cookies = set(cookies_raw.keys()) - _ALLOWED_COOKIE_KEYS
+    if unknown_cookies:
+        raise InputError(
+            f"Policy 'cookies' contains unexpected field(s): {sorted(unknown_cookies)}"
+        )
+    for req in _ALLOWED_COOKIE_KEYS:
+        if req not in cookies_raw:
+            raise InputError(f"Policy 'cookies' is missing required field '{req}'")
+
+    allowed_raw = cookies_raw["allowed_samesite"]
+    if not isinstance(allowed_raw, list) or not allowed_raw:
+        raise InputError(
+            "Policy field 'cookies.allowed_samesite' must be a non-empty list of SameSite values"
+        )
+    allowed_set: set[str] = set()
+    for idx, item in enumerate(allowed_raw):
+        if not isinstance(item, str):
+            raise InputError(
+                f"Policy field 'cookies.allowed_samesite[{idx}]' must be a string"
+            )
+        norm = _ascii_lower(item)
+        if norm not in _VALID_SAMESITE_CANONICAL:
+            raise InputError(
+                f"Policy field 'cookies.allowed_samesite[{idx}]' must be one of Strict, Lax, None; got {item!r}"
+            )
+        if norm in allowed_set:
+            raise InputError(
+                f"Policy field 'cookies.allowed_samesite' contains duplicate value {item!r}"
+            )
+        allowed_set.add(norm)
+
+    cookie_policy = CookiePolicy(
+        require_secure=_require_bool(cookies_raw, "require_secure", "cookies"),
+        require_httponly=_require_bool(cookies_raw, "require_httponly", "cookies"),
+        require_samesite=_require_bool(cookies_raw, "require_samesite", "cookies"),
+        allowed_samesite=frozenset(allowed_set),
+        enforce_prefixes=_require_bool(cookies_raw, "enforce_prefixes", "cookies"),
+    )
+
+    return PolicyPack(
+        name=name,
+        version=version,
+        hsts=hsts_policy,
+        cookies=cookie_policy,
+    )
+
+
+def _default_policy_path() -> Path:
+    try:
+        pkg_policy = (
+            importlib.resources.files("http_posture")
+            / "policies"
+            / DEFAULT_POLICY_FILENAME
+        )
+        if pkg_policy.is_file():
+            return Path(str(pkg_policy))
+    except (ModuleNotFoundError, FileNotFoundError, TypeError):
+        pass
+
+    repo_policy = (
+        Path(__file__).resolve().parents[2] / "policies" / DEFAULT_POLICY_FILENAME
+    )
+    if repo_policy.is_file():
+        return repo_policy
+
+    raise FileNotFoundError(
+        f"Could not locate bundled policy pack {DEFAULT_POLICY_FILENAME}"
+    )
+
+
+def load_policy_file(path: str | Path) -> PolicyPack:
+    """Load and strictly validate a versioned policy pack JSON file."""
+    file_path = Path(path)
+    if not file_path.is_file():
+        raise InputError(f"Policy pack file not found: {file_path}")
+    try:
+        text = file_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InputError(
+            f"Failed to read UTF-8 policy pack '{file_path}': {exc}"
+        ) from exc
+    return parse_policy_dict(strict_json_loads(text))
+
+
+def load_default_policy() -> PolicyPack:
+    """Load the bundled default Slice 2 policy pack."""
+    return load_policy_file(_default_policy_path())

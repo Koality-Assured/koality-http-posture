@@ -12,7 +12,7 @@
   ],
   "headers": [
     ["content-security-POLICY", "DEFAULT-SRC 'SELF'; OBJECT-SRC 'NONE'; BASE-URI 'NONE'; FRAME-ANCESTORS 'NONE'"],
-    ["STRICT-transport-security", "max-age=31536000"],
+    ["STRICT-transport-security", "MAX-AGE=31536000; INCLUDEsubdomains"],
     ["x-content-type-options", "NOSNIFF"],
     ["x-FRAME-options", "SameOrigin"],
     ["REFERRER-policy", "Strict-Origin-When-Cross-Origin"],

@@ -80,8 +80,7 @@ def test_case_variation_matches_case_insensitively() -> None:
     assert evaluate_headers(capture) == []
 
 
-def test_csp_is_structurally_evaluated_and_hsts_is_presence_only_in_slice_1() -> None:
-    # Weak CSP is structurally evaluated in Slice 1; HSTS max-age=0 waits for Slice 2.
+def test_csp_and_hsts_directives_are_evaluated_in_slice_2() -> None:
     capture = HttpResponseCapture(
         url="https://example.invalid/",
         status=200,
@@ -98,7 +97,8 @@ def test_csp_is_structurally_evaluated_and_hsts_is_presence_only_in_slice_1() ->
     rules = set(_rule_ids(capture))
     assert "http-csp-script-src-unsafe-inline" in rules
     assert "http-csp-script-src-wildcard" in rules
-    assert not any(r.startswith("http-header-hsts-") for r in rules)
+    assert "http-header-hsts-max-age-zero" in rules
+    assert "http-header-hsts-missing-include-subdomains" in rules
 
 
 def test_hsts_over_plain_http_reports_info_observation() -> None:
@@ -133,7 +133,7 @@ def test_weak_referrer_policy_and_coop_observations() -> None:
                 "Content-Security-Policy",
                 "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
             ),
-            ("Strict-Transport-Security", "max-age=31536000"),
+            ("Strict-Transport-Security", "max-age=31536000; includeSubDomains"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "DENY"),
             ("Referrer-Policy", "no-referrer, unsafe-url"),
@@ -157,7 +157,7 @@ def test_no_referrer_when_downgrade_is_low() -> None:
                 "Content-Security-Policy",
                 "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
             ),
-            ("Strict-Transport-Security", "max-age=31536000"),
+            ("Strict-Transport-Security", "max-age=31536000; includeSubDomains"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "DENY"),
             ("Referrer-Policy", "no-referrer-when-downgrade"),
@@ -179,7 +179,7 @@ def test_xfo_allow_from_word_boundary() -> None:
                 "Content-Security-Policy",
                 "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
             ),
-            ("Strict-Transport-Security", "max-age=31536000"),
+            ("Strict-Transport-Security", "max-age=31536000; includeSubDomains"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "ALLOW-FROMAGE"),
             ("Referrer-Policy", "no-referrer"),
@@ -202,7 +202,7 @@ def test_coop_allows_report_to_parameter_and_rejects_bad_params() -> None:
                 "Content-Security-Policy",
                 "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
             ),
-            ("Strict-Transport-Security", "max-age=31536000"),
+            ("Strict-Transport-Security", "max-age=31536000; includeSubDomains"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "DENY"),
             ("Referrer-Policy", "no-referrer"),
@@ -220,7 +220,7 @@ def test_coop_allows_report_to_parameter_and_rejects_bad_params() -> None:
                 "Content-Security-Policy",
                 "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
             ),
-            ("Strict-Transport-Security", "max-age=31536000"),
+            ("Strict-Transport-Security", "max-age=31536000; includeSubDomains"),
             ("X-Content-Type-Options", "nosniff"),
             ("X-Frame-Options", "DENY"),
             ("Referrer-Policy", "no-referrer"),

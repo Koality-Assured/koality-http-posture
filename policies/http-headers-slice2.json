@@ -1,0 +1,20 @@
+{
+  "name": "http-headers-slice2",
+  "version": "0.2.0",
+  "hsts": {
+    "min_max_age_seconds": 31536000,
+    "require_include_subdomains": true,
+    "note_preload": true
+  },
+  "cookies": {
+    "require_secure": true,
+    "require_httponly": true,
+    "require_samesite": true,
+    "allowed_samesite": [
+      "Lax",
+      "None",
+      "Strict"
+    ],
+    "enforce_prefixes": true
+  }
+}

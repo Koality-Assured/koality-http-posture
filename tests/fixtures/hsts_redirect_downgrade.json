@@ -1,0 +1,30 @@
+{
+  "url": "https://example.invalid/final",
+  "status": 200,
+  "redirect_chain": [
+    {
+      "url": "https://alice:topsecret@example.invalid/start?token=leak1#frag1",
+      "status": 302,
+      "headers": [
+        ["Location", "http://example.invalid/mid?token=leak2"]
+      ]
+    },
+    {
+      "url": "http://example.invalid/mid?token=leak2",
+      "status": 302,
+      "headers": [
+        ["Location", "https://example.invalid/final"]
+      ]
+    }
+  ],
+  "headers": [
+    ["Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"],
+    ["Strict-Transport-Security", "max-age=31536000; includeSubDomains"],
+    ["X-Content-Type-Options", "nosniff"],
+    ["X-Frame-Options", "DENY"],
+    ["Referrer-Policy", "strict-origin-when-cross-origin"],
+    ["Permissions-Policy", "camera=(), microphone=(), geolocation=()"],
+    ["Cross-Origin-Opener-Policy", "same-origin"]
+  ],
+  "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
