@@ -642,12 +642,25 @@ def test_policy_file_rejects_windows_junction_ancestor(tmp_path) -> None:
     try:
         with pytest.raises(InputError, match="symlink|junction"):
             load_policy_file(junction_dir / "policy.json")
+        bundle_dir = tmp_path / "bundle_junc"
+        assert (
+            main(
+                [
+                    "capture",
+                    "--input",
+                    str(FIXTURES / "pass_all_headers.json"),
+                    "--out",
+                    str(bundle_dir),
+                ]
+            )
+            == 0
+        )
         assert (
             main(
                 [
                     "grade",
-                    "--input",
-                    str(FIXTURES / "pass_all_headers.json"),
+                    "--bundle",
+                    str(bundle_dir),
                     "--policy",
                     str(junction_dir / "policy.json"),
                 ]
@@ -685,12 +698,25 @@ def test_cli_policy_flag_and_invalid_policy_exit_three(tmp_path) -> None:
         ),
         encoding="utf-8",
     )
+    bundle_hsts = tmp_path / "bundle_hsts"
+    assert (
+        main(
+            [
+                "capture",
+                "--input",
+                str(FIXTURES / "hsts_short_max_age.json"),
+                "--out",
+                str(bundle_hsts),
+            ]
+        )
+        == 0
+    )
     out_path = tmp_path / "out.json"
     code = main(
         [
             "grade",
-            "--input",
-            str(FIXTURES / "hsts_short_max_age.json"),
+            "--bundle",
+            str(bundle_hsts),
             "--policy",
             str(policy_path),
             "--out",
@@ -707,8 +733,8 @@ def test_cli_policy_flag_and_invalid_policy_exit_three(tmp_path) -> None:
         main(
             [
                 "grade",
-                "--input",
-                str(FIXTURES / "pass_all_headers.json"),
+                "--bundle",
+                str(bundle_hsts),
                 "--policy",
                 str(tmp_path / "missing.json"),
             ]

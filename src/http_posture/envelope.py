@@ -310,6 +310,7 @@ def grade_capture(
     *,
     policy: PolicyPack | None = None,
     ingested_at: str = DEFAULT_INGESTED_AT,
+    bundle_meta: dict[str, Any] | None = None,
     validate: bool = True,
 ) -> dict[str, Any]:
     """Evaluate a capture and emit a findings-only envelope v0 dict (no letter grades/scores)."""
@@ -364,14 +365,16 @@ def grade_capture(
         "ext_http_cookies": result.cookies,
         "ext_http_csp_policies": result.csp_policies,
         "ext_http_hsts": result.hsts_summary,
-        "ext_http_mode": capture.mode,
-        "ext_http_slice": "2",
+        "ext_http_mode": "offline-bundle" if bundle_meta is not None else capture.mode,
+        "ext_http_slice": "4" if bundle_meta is not None else "2",
         "findings": sorted_findings,
         "pack": {
             "name": active_policy.name,
             "version": active_policy.version,
         },
     }
+    if bundle_meta is not None:
+        envelope["ext_http_bundle"] = bundle_meta
 
     if validate:
         errors = validate_envelope(envelope)

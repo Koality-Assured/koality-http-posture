@@ -20,11 +20,11 @@
 
 ---
 
-## Status: Slice 2 (Foundation + Structural CSP3 Parser + HSTS & Cookie Evaluation)
+## Status: Slice 4 (Offline Record/Replay Evidence Bundles + CSP3 + HSTS & Cookies)
 
-`koality-http-posture` evaluates captured HTTP response headers offline, parses `Content-Security-Policy` and `Content-Security-Policy-Report-Only` headers structurally per W3C CSP Level 3, evaluates `Strict-Transport-Security` per RFC 6797 (including redirect-chain HTTPS-to-HTTP downgrades), evaluates `Set-Cookie` flags and prefix invariants across every hop in the redirect chain (with value redaction), and emits **findings-only** JSON conforming to the frozen Koality Findings Envelope v0 schema (no letter grades, no numeric scores, no LLM calls, no network access in default mode).
+`koality-http-posture` captures HTTP responses into **versioned, timestamped, checksummed offline evidence bundles** (`capture`), grades **only verified bundles** with zero network access (`grade --bundle`), parses `Content-Security-Policy` and `Content-Security-Policy-Report-Only` headers structurally per W3C CSP Level 3, evaluates `Strict-Transport-Security` per RFC 6797 (including redirect-chain HTTPS-to-HTTP downgrades), evaluates `Set-Cookie` flags and prefix invariants across every hop in the redirect chain (with value redaction), and emits **findings-only** JSON conforming to the frozen Koality Findings Envelope v0 schema (no letter grades, no numeric scores, no LLM calls).
 
-### Implemented (Slices 0–2)
+### Implemented (Slices 0–2 & 4)
 
 - **Immutable HTTP response capture model** (`url`, `status`, `redirect_chain`, ordered `(name, value)` header pairs preserving duplicates and original casing, optional `body_sha256` and `captured_at`).
 - **Strict RFC 8259 JSON loader** with container nesting pre-scan (`MAX_JSON_DEPTH = 64`), `parse_constant` rejecting `NaN`/`Infinity`/`-Infinity`, duplicate object key rejection, and `RecursionError` handling mapped to exit code `3`.
@@ -58,9 +58,13 @@
 - **Findings-only Envelope v0 emitter** validated against the vendored schema at [`schemas/findings-envelope-v0.schema.json`](schemas/findings-envelope-v0.schema.json) (provenance in [`schemas/PROVENANCE.md`](schemas/PROVENANCE.md): `Koality-Assured/koality-findings-normalizer@fb3e585`).
   - Deterministic `finding_id`, `evidence_hash`, finding sort order, sorted JSON keys, 2-space indent, LF endings, trailing newline, and epoch sentinel default (`1970-01-01T00:00:00Z`) for byte-identical re-grades.
   - Emits `location.path`, `location.endpoint`, and additive `ext_http_*` fields only — no scores or letter grades.
-- **`koality-http-posture` CLI** with offline replay default and read-only stdlib `urllib` live capture strictly gated behind explicit `--allow-live`.
+- **Versioned, timestamped, checksummed offline evidence bundles** (`http_posture.bundle`, format `koality-http-posture-evidence@1`):
+  - `capture` creates a sealed directory bundle containing `manifest.json`, `response.json`, `checksums.sha256` (standard LF-only `sha256sum` format), and an optional `tls.json` slot ready for Slice 3.
+  - `grade --bundle <dir>` reads **only** verified bundles, never touches the network, and fails closed (exit `3`) on missing bundles, wrong format/version, missing or extra files, subdirectories, symlinks/NTFS junctions (dual non-collapsed + `normpath`-collapsed prefix checks), unsafe path syntax, or any 1-byte SHA-256 mismatch over exact on-disk bytes.
+  - Hardened single-descriptor file reads (`O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_BINARY` with `lstat`/`fstat` identity match and size caps), atomic writes with `os.lstat` probe and collision checks, and Unicode `Cc`/`Cf`/`Cs`/`U+2028`/`U+2029` rejection.
+- **`koality-http-posture` CLI** with separated `capture` (read-only live capture gated behind `--allow-live`) and offline-only `grade --bundle` subcommands.
 
-### Not Yet Implemented (Planned Slices 3–5)
+### Not Yet Implemented (Planned Slices 3 & 5)
 
 | Slice | Status | Scope |
 | ----- | ------ | ----- |
@@ -68,8 +72,8 @@
 | **Slice 1** | **Implemented** | Structural CSP Level 3 parser (`parse_csp`, directive tree, `strict-dynamic`/nonce/hash/wildcard analysis) |
 | **Slice 2** | **Implemented** | HSTS directive evaluation (`max-age`, `includeSubDomains`, `preload` caveat, redirect-to-HTTP) and `Set-Cookie` flag/prefix checks across the full chain |
 | Slice 3 | Planned | TLS policy checker (certificate chain, expiry, SAN, protocols, cipher suites vs. versioned Mozilla v5.7 / NIST SP 800-52r2 policy pack) |
-| Slice 4 | Planned | Versioned record/replay evidence bundles (`capture` → checksummed bundle → offline-only `grade`) |
-| Slice 5 | Planned | Pinned GHCR container image, versioned policy-pack releases, tagged `v0.1.0` |
+| **Slice 4** | **Implemented** | Versioned, timestamped, checksummed offline evidence bundles (`capture` → checksummed bundle → offline-only `grade --bundle`) |
+| Slice 5 | Planned | Pinned GHCR container image, `.tar.zst` archive packaging, versioned policy-pack releases, tagged `v0.1.0` |
 
 ## Why Structural CSP3 Parsing Matters (Substring-Matching Counterexamples)
 
@@ -91,7 +95,8 @@ Naive header checkers grep for substrings like `'unsafe-inline'`, `script-src`, 
 - **HSTS `preload` caveat:** Presence of the `preload` directive only indicates the header token was observed; preload eligibility and inclusion are checked separately at [hstspreload.org](https://hstspreload.org/) and are never claimed by this tool (`preload_eligibility_checked: false`).
 - **Cookie value redaction:** Raw `Set-Cookie` values (and unrecognized attribute values) are replaced with `<REDACTED>` before constructing findings or envelope metadata; malformed headers lacking `=` are redacted in full.
 - **CSP3 delimiter boundaries:** Per W3C CSP3 §3.1 and §2.2.2, literal `,` always separates policies and literal `;` always separates directives; percent-encoded `%2C` and `%3B` inside host paths or `report-uri` values are preserved intact.
-- **Live capture variance:** `--live --allow-live` performs a single read-only capture for convenience; CDN routing, caching, and A/B headers mean live responses may vary between runs. Offline capture replay (`--input`) is the reproducible default.
+- **Live capture variance:** `capture --live --allow-live` performs a single read-only capture into an evidence bundle; CDN routing, caching, and A/B headers mean two live captures may differ. Re-grading the same checksummed bundle (`grade --bundle`) is deterministic and offline.
+- **Directory bundle format (Slice 4):** Slice 4 writes directory-based evidence bundles (`manifest.json`, `response.json`, `checksums.sha256`, optional `tls.json`) using stdlib only; compressed `.tar.zst` archive packaging and pinned GHCR execution are planned for Slice 5.
 
 ## Install
 
@@ -105,32 +110,49 @@ python -m pip install -e ".[dev]"
 
 ## One-Command Demo
 
-Run the offline structural CSP3 grader on the bundled multi-policy fixture (exits `1` because findings are emitted):
+Capture the bundled multi-policy fixture into a checksummed evidence bundle, then grade it offline (exits `1` because findings are emitted):
 
 ```bash
-koality-http-posture grade --input tests/fixtures/csp_complex.json
+koality-http-posture capture --input tests/fixtures/csp_complex.json --out ./demo-bundle
+koality-http-posture grade --bundle ./demo-bundle
 ```
 
 ## CLI Usage
 
 ```bash
-# Grade a captured HTTP response offline (default, deterministic)
-koality-http-posture grade --input capture.json --out envelope.json
+# 1a. Package a recorded HTTP capture JSON into a checksummed evidence bundle
+koality-http-posture capture --input capture.json --out ./evidence-bundle
 
-# Read capture JSON from stdin and write envelope to stdout
-cat capture.json | koality-http-posture grade --input -
+# 1b. Read capture JSON from stdin into a bundle
+cat capture.json | koality-http-posture capture --input - --out ./evidence-bundle
+
+# 1c. Optional read-only live capture into a bundle (refused without explicit --allow-live)
+koality-http-posture capture --live https://example.com --allow-live --method HEAD --out ./evidence-bundle
+
+# 1d. Optionally attach a TLS evidence JSON file (Slice 3 slot)
+koality-http-posture capture --input capture.json --tls tls.json --out ./evidence-bundle
+
+# 2. Grade a verified evidence bundle offline (never touches the network)
+koality-http-posture grade --bundle ./evidence-bundle --out envelope.json
 
 # Stamp an explicit RFC 3339 ingestion timestamp
-koality-http-posture grade --input capture.json --ingested-at 2026-12-28T12:00:00Z
+koality-http-posture grade --bundle ./evidence-bundle --ingested-at 2026-12-28T12:00:00Z
 
 # Override the bundled Slice 2 policy pack with a custom versioned pack
-koality-http-posture grade --input capture.json --policy policies/http-headers-slice2.json
-
-# Optional read-only live capture (refused without explicit --allow-live)
-koality-http-posture grade --live https://example.com --allow-live --method HEAD
+koality-http-posture grade --bundle ./evidence-bundle --policy policies/http-headers-slice2.json
 ```
 
 `python -m http_posture.cli` accepts the exact same arguments.
+
+### Evidence Bundle Format (`koality-http-posture-evidence@1`)
+
+```text
+evidence-bundle/
+  manifest.json      # Format/version, created_at, captured_at, source_mode, engine, tls slot, file SHA-256 + byte sizes
+  response.json      # Exact UTF-8 JSON of captured url, status, ordered headers, redirect_chain, body_sha256
+  checksums.sha256   # Standard LF-only sha256sum digests for all other files in the bundle
+  [tls.json]         # Optional TLS evidence JSON slot (ready for Slice 3)
+```
 
 ### Exit Codes
 
@@ -138,8 +160,8 @@ koality-http-posture grade --live https://example.com --allow-live --method HEAD
 | ---- | ------- |
 | `0` | Pass — no findings emitted |
 | `1` | Findings present in the emitted envelope |
-| `2` | Scan error (e.g., network failure during `--live --allow-live` or unexpected runtime error) |
-| `3` | Usage, policy, or input error (e.g., missing `--allow-live`, invalid JSON, `NaN`/`Infinity`, duplicate JSON keys, excessive nesting, invalid schema/timestamp) |
+| `2` | Scan error (e.g., network failure during `capture --live --allow-live` or unexpected runtime error) |
+| `3` | Usage, policy, bundle integrity, or input error (e.g., missing `--bundle`, `--live`/`--input` passed to `grade`, missing `--allow-live`, tampered bundle/checksum mismatch, wrong bundle version, extra/missing file, symlink/junction, unsafe path, invalid JSON/`NaN`/`Infinity`/dup keys/depth/surrogates, invalid timestamp) |
 
 ### Capture JSON Format (Slice 0)
 
@@ -175,7 +197,7 @@ pytest tests
 
 ```bash
 docker build -t koality-http-posture:local .
-docker run --rm -i koality-http-posture:local grade --input - < capture.json
+docker run --rm -v "$PWD/evidence-bundle:/bundle:ro" koality-http-posture:local grade --bundle /bundle
 ```
 
 ## Primary References
