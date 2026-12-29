@@ -105,3 +105,58 @@ def test_capture_live_rejects_mutating_method() -> None:
 def test_capture_live_enforces_max_body_bytes_on_http_error(local_server: str) -> None:
     with pytest.raises(ScanError, match="HTTP error response body exceeded"):
         capture_live(f"{local_server}/big-error", max_body_bytes=32, timeout=5.0)
+
+
+def test_capture_live_rejects_userinfo_and_excessive_timeout() -> None:
+    with pytest.raises(InputError, match="userinfo"):
+        capture_live("http://user:pass@127.0.0.1:1/", timeout=5.0)
+    with pytest.raises(InputError, match="userinfo"):
+        capture_live("https://alice@example.invalid/", timeout=5.0)
+    with pytest.raises(InputError, match="--timeout"):
+        capture_live("http://127.0.0.1:1/", timeout=1e20)
+
+
+def test_capture_live_handles_bad_status_line_and_bad_redirect_location() -> None:
+    import socket
+
+    # Raw TCP loopback server emitting a malformed HTTP status line.
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+
+    def _serve_bad_status() -> None:
+        conn, _ = srv.accept()
+        try:
+            conn.recv(1024)
+            conn.sendall(b"NOT_HTTP/9.9 GARBAGE\r\n\r\n")
+        finally:
+            conn.close()
+            srv.close()
+
+    t1 = threading.Thread(target=_serve_bad_status, daemon=True)
+    t1.start()
+    with pytest.raises(ScanError, match="Live HTTP capture failed"):
+        capture_live(f"http://127.0.0.1:{port}/", timeout=5.0)
+    t1.join(timeout=5.0)
+
+    # Server returning a 302 with a malformed IPv6 bracket Location header.
+    class _BadRedirectHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(302)
+            self.send_header("Location", "http://[invalid/")
+            self.end_headers()
+
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            return
+
+    bad_srv = HTTPServer(("127.0.0.1", 0), _BadRedirectHandler)
+    bad_port = bad_srv.server_address[1]
+    t2 = threading.Thread(target=bad_srv.serve_forever, daemon=True)
+    t2.start()
+    try:
+        with pytest.raises(ScanError, match="Malformed redirect Location"):
+            capture_live(f"http://127.0.0.1:{bad_port}/", timeout=5.0)
+    finally:
+        bad_srv.shutdown()
+        bad_srv.server_close()

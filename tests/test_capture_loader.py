@@ -226,8 +226,8 @@ def test_load_capture_stdin_roundtrip(monkeypatch) -> None:
     data = b'{"url": "https://example.invalid/", "status": 200, "headers": []}'
 
     class _FakeBuffer:
-        def read(self) -> bytes:
-            return data
+        def read(self, size: int = -1) -> bytes:
+            return data if size < 0 else data[:size]
 
     class _FakeStdin:
         buffer = _FakeBuffer()

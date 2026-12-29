@@ -13,11 +13,12 @@ from typing import Any
 from urllib.parse import urlsplit
 
 MAX_JSON_DEPTH = 64
+MAX_CAPTURE_BYTES = 16 * 1024 * 1024
 
 _HEADER_NAME_RE = re.compile(r"\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
 _SHA256_RE = re.compile(r"\A[0-9a-fA-F]{64}\Z")
 _RFC3339_RE = re.compile(
-    r"\A\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})\Z"
+    r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})\Z"
 )
 _ALLOWED_CAPTURE_KEYS = frozenset(
     {
@@ -174,23 +175,30 @@ def strict_json_loads(text: str, *, max_depth: int = MAX_JSON_DEPTH) -> Any:
 
 def normalize_rfc3339_utc(value: str) -> str:
     """Parse an RFC 3339 timestamp with timezone and return canonical UTC ending in 'Z'."""
+    from http_posture.safe_io import find_forbidden_unicode
+
     if not isinstance(value, str):
         raise ValueError("Timestamp must be a string")
-    if (
-        not value
-        or "\n" in value
-        or "\r" in value
-        or value != value.strip()
-        or not _RFC3339_RE.fullmatch(value)
-    ):
+    bad_char = find_forbidden_unicode(value)
+    if bad_char is not None:
+        raise ValueError(
+            f"Invalid RFC 3339 timestamp (forbidden Unicode character {bad_char}): {value!r}"
+        )
+    if not value or value != value.strip() or not _RFC3339_RE.fullmatch(value):
         raise ValueError(f"Invalid RFC 3339 timestamp: {value!r}")
 
     iso_candidate = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
-    parsed = datetime.fromisoformat(iso_candidate)
+    try:
+        parsed = datetime.fromisoformat(iso_candidate)
+    except ValueError as exc:
+        raise ValueError(f"Invalid RFC 3339 timestamp: {value!r}") from exc
     if parsed.tzinfo is None:
         raise ValueError(f"Timestamp must include a timezone designator: {value!r}")
 
-    utc_dt = parsed.astimezone(timezone.utc)
+    try:
+        utc_dt = parsed.astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValueError(f"Timestamp overflows UTC range: {value!r}") from exc
     if utc_dt.microsecond:
         frac = f"{utc_dt.microsecond:06d}".rstrip("0")
         return utc_dt.strftime("%Y-%m-%dT%H:%M:%S") + f".{frac}Z"
@@ -199,13 +207,19 @@ def normalize_rfc3339_utc(value: str) -> str:
 
 def validate_url(url: Any) -> str:
     """Validate an HTTP(S) URL string and reject control characters or unsupported schemes."""
+    from http_posture.safe_io import reject_forbidden_unicode
+
     if not isinstance(url, str) or not url:
         raise InputError("URL must be a non-empty string")
+    reject_forbidden_unicode(url, "URL")
     if any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in url):
         raise InputError(
             f"URL contains illegal whitespace or control character: {url!r}"
         )
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        raise InputError(f"Malformed URL {url!r}: {exc}") from exc
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https"):
         raise InputError(f"URL scheme must be http or https, got {parts.scheme!r}")
@@ -220,7 +234,10 @@ def validate_url(url: Any) -> str:
 
 def endpoint_location(url: str) -> tuple[str, str]:
     """Return canonical `(path, endpoint)` omitting query/fragment/userinfo."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        raise InputError(f"Malformed URL {url!r}: {exc}") from exc
     scheme = parts.scheme.lower()
     hostname = parts.hostname or ""
     if ":" in hostname and not hostname.startswith("["):
@@ -277,6 +294,13 @@ def _validate_headers(
             raise InputError(
                 f"HTTP header value at {label}[{idx}] ({name!r}) contains forbidden control characters"
             )
+        from http_posture.safe_io import reject_forbidden_unicode
+
+        reject_forbidden_unicode(
+            value,
+            f"HTTP header value at {label}[{idx}] ({name!r})",
+            allow_tab=True,
+        )
         pairs.append((name, value))
     return tuple(pairs)
 
@@ -363,20 +387,29 @@ def load_capture_file(path: str | Path) -> HttpResponseCapture:
     """Load and strictly validate a capture JSON file (or stdin when path is '-')."""
     if str(path) == "-":
         try:
-            raw_bytes = sys.stdin.buffer.read()
+            raw_bytes = sys.stdin.buffer.read(MAX_CAPTURE_BYTES + 1)
+        except OSError as exc:
+            raise InputError(f"Failed to read UTF-8 capture from stdin: {exc}") from exc
+        if len(raw_bytes) > MAX_CAPTURE_BYTES:
+            raise InputError(
+                f"Capture input from stdin exceeds maximum allowed size ({MAX_CAPTURE_BYTES} bytes)"
+            )
+        try:
             text = raw_bytes.decode("utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
+        except UnicodeDecodeError as exc:
             raise InputError(f"Failed to read UTF-8 capture from stdin: {exc}") from exc
     else:
-        file_path = Path(path)
-        if not file_path.is_file():
-            raise InputError(f"Capture input file not found: {file_path}")
+        from http_posture.safe_io import read_regular_file_bytes
+
+        raw_bytes = read_regular_file_bytes(
+            path,
+            max_bytes=MAX_CAPTURE_BYTES,
+            label="capture input file",
+        )
         try:
-            text = file_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            raise InputError(
-                f"Failed to read UTF-8 capture '{file_path}': {exc}"
-            ) from exc
+            text = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise InputError(f"Failed to read UTF-8 capture '{path}': {exc}") from exc
 
     data = strict_json_loads(text)
     return parse_capture_dict(data, mode="offline-replay")
