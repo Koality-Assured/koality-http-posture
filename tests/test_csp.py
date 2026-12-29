@@ -174,6 +174,7 @@ def test_classify_valid_source_expressions(token: str, expected: dict) -> None:
         ("https://example.invalid:99999", "malformed-port"),
         ("https://example.invalid:0", "malformed-port"),
         ("https://example.invalid:abc", "malformed-port"),
+        ("https://example.invalid:\u0661\u0662", "malformed-port"),
         ("https://*.*.example.invalid", "malformed-host"),
         ("https://example..invalid", "malformed-host"),
         ("https://", "malformed-host"),
@@ -229,6 +230,28 @@ def test_unsafe_inline_overridden_by_strict_dynamic_nonce_or_hash() -> None:
     bad_nonce = _rules_for_policy(f"script-src 'unsafe-inline' 'nonce-!!!'{base}")
     assert bad_nonce["http-csp-script-src-unsafe-inline"] == "high"
     assert bad_nonce["http-csp-invalid-source"] == "medium"
+
+    # 'strict-dynamic' without a valid nonce or hash leaves no trusted root scripts.
+    no_root = _rules_for_policy(
+        f"script-src 'strict-dynamic' https://cdn.example.invalid{base}"
+    )
+    assert no_root["http-csp-script-src-strict-dynamic-no-root"] == "medium"
+    with_root = _rules_for_policy(
+        f"script-src 'strict-dynamic' 'nonce-abc123' https://cdn.example.invalid{base}"
+    )
+    assert "http-csp-script-src-strict-dynamic-no-root" not in with_root
+
+
+def test_bare_https_scheme_flagged_and_downgraded_with_strict_dynamic() -> None:
+    base = "; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+
+    plain = _rules_for_policy(f"script-src https:{base}")
+    assert plain["http-csp-script-src-broad-scheme"] == "high"
+
+    with_sd = _rules_for_policy(
+        f"script-src 'nonce-abc123' 'strict-dynamic' https:{base}"
+    )
+    assert with_sd["http-csp-script-src-broad-scheme"] == "info"
 
 
 def test_script_src_and_default_src_findings() -> None:
@@ -382,6 +405,24 @@ def test_complex_fixture_unique_finding_ids_trees_and_byte_determinism() -> None
     assert "http-csp-frame-ancestors-missing" in rules_by_policy[(False, 1)]
 
     assert rules_by_policy[(True, 0)] == {"http-csp-frame-ancestors-missing"}
+
+
+def test_identical_duplicate_directives_have_distinct_finding_ids() -> None:
+    capture = _capture_with_csp(
+        (
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; script-src 'unsafe-eval'; "
+            "script-src 'unsafe-eval'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+        )
+    )
+    envelope = grade_capture(capture)
+    dups = [
+        f
+        for f in envelope["findings"]
+        if f["rule_id"] == "http-csp-duplicate-directive"
+    ]
+    assert len(dups) == 2
+    assert len({f["finding_id"] for f in dups}) == 2
 
 
 def test_duplicate_directive_different_names_do_not_collide_finding_id() -> None:

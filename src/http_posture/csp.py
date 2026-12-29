@@ -215,7 +215,7 @@ def _parse_host_source(token: str) -> dict[str, Any] | None:
     if port is not None:
         if port == "*":
             pass
-        elif port.isdigit() and 1 <= int(port) <= 65535:
+        elif port.isascii() and port.isdigit() and 1 <= int(port) <= 65535:
             pass
         else:
             return {"kind": "invalid", "raw": token, "reason": "malformed-port"}
@@ -474,6 +474,7 @@ def evaluate_csp_policy(policy: ParsedCspPolicy) -> list[dict[str, Any]]:
         reference: str,
         directive: str | None = None,
         tokens: list[str] | None = None,
+        occurrence_index: int | None = None,
     ) -> None:
         context: dict[str, Any] = {
             "policy_index": policy.index,
@@ -483,6 +484,8 @@ def evaluate_csp_policy(policy: ParsedCspPolicy) -> list[dict[str, Any]]:
             context["directive"] = directive
         if tokens is not None:
             context["tokens"] = sorted(tokens)
+        if occurrence_index is not None:
+            context["occurrence_index"] = occurrence_index
         findings.append(
             {
                 "rule_id": rule_id,
@@ -500,12 +503,13 @@ def evaluate_csp_policy(policy: ParsedCspPolicy) -> list[dict[str, Any]]:
         )
 
     # 1. Duplicate directives ignored per CSP3 §2.2.2 (first occurrence wins).
-    for dup in policy.duplicate_directives:
+    for occurrence_idx, dup in enumerate(policy.duplicate_directives, start=1):
         add(
             rule_id="http-csp-duplicate-directive",
             severity="low",
             directive=dup.name,
             tokens=[dup.raw],
+            occurrence_index=occurrence_idx,
             message=(
                 f"Duplicate directive '{dup.name}' ({dup.raw!r}) ignored; "
                 "per W3C CSP3 §2.2.2 only the first occurrence of a directive name takes effect."
@@ -750,6 +754,20 @@ def _evaluate_script_directive(
             reference=CSP3_REFS["source_expressions"],
         )
 
+    if has_strict_dynamic and not has_nonce_or_hash:
+        add(
+            rule_id="http-csp-script-src-strict-dynamic-no-root",
+            severity="medium",
+            directive=directive.name,
+            tokens=["'strict-dynamic'"],
+            message=(
+                f"Directive {label} specifies 'strict-dynamic' without a valid "
+                "nonce or hash source; CSP3 browsers ignore host/scheme allowlists "
+                "and 'unsafe-inline', leaving no trusted root scripts."
+            ),
+            reference=CSP3_REFS["match_source_list"],
+        )
+
     # Dangerous schemes (data:, blob:, http:, filesystem:, or http:// host sources).
     dangerous = [
         s["raw"]
@@ -771,6 +789,30 @@ def _evaluate_script_directive(
             message=(
                 f"Directive {label} permits permissive/insecure scheme source(s) "
                 f"{', '.join(dangerous)}.{sd_note}"
+            ),
+            reference=CSP3_REFS["source_expressions"],
+        )
+
+    # Bare https: scheme source allows scripts from any HTTPS origin.
+    broad_https = [
+        s["raw"]
+        for s in directive.sources
+        if s["kind"] == "scheme" and s["scheme"] == "https"
+    ]
+    if broad_https:
+        sd_note = (
+            " Note: 'strict-dynamic' causes CSP3 browsers to ignore scheme allowlist entries."
+            if has_strict_dynamic
+            else ""
+        )
+        add(
+            rule_id="http-csp-script-src-broad-scheme",
+            severity="info" if has_strict_dynamic else "high",
+            directive=directive.name,
+            tokens=broad_https,
+            message=(
+                f"Directive {label} permits bare scheme source(s) "
+                f"{', '.join(broad_https)}, allowing scripts from any HTTPS origin.{sd_note}"
             ),
             reference=CSP3_REFS["source_expressions"],
         )
